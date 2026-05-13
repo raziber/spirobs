@@ -1,0 +1,1518 @@
+﻿<!doctype html>
+<html lang="en" dir="ltr">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>MOTOR_PICKER — 4Project DC motors</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=IBM+Plex+Sans:wght@400;500;600;700&display=swap"
+      rel="stylesheet"
+    />
+    <script>
+      (function () {
+        function loadOne(urls) {
+          return new Promise(function (resolve, reject) {
+            var i = 0;
+            (function next() {
+              if (i >= urls.length)
+                return reject(new Error("all CDNs failed: " + urls[0]));
+              var s = document.createElement("script");
+              s.src = urls[i++];
+              s.async = false;
+              s.crossOrigin = "anonymous";
+              s.onload = function () {
+                resolve(s.src);
+              };
+              s.onerror = next;
+              document.head.appendChild(s);
+            })();
+          });
+        }
+        window.__plotlyReady = loadOne([
+          "https://cdn.jsdelivr.net/npm/plotly.js-dist-min@2.35.2/plotly.min.js",
+          "https://unpkg.com/plotly.js-dist-min@2.35.2/plotly.min.js",
+          "https://cdnjs.cloudflare.com/ajax/libs/plotly.js/2.35.2/plotly.min.js",
+          "https://cdn.plot.ly/plotly-2.35.2.min.js",
+        ]);
+        window.__papaReady = loadOne([
+          "https://cdn.jsdelivr.net/npm/papaparse@5.4.1/papaparse.min.js",
+          "https://unpkg.com/papaparse@5.4.1/papaparse.min.js",
+          "https://cdnjs.cloudflare.com/ajax/libs/PapaParse/5.4.1/papaparse.min.js",
+        ]).catch(function () {
+          return null;
+        });
+      })();
+    </script>
+    <script src="./default_motors_data.js"></script>
+    <style>
+      :root {
+        --bg: #fafaf7;
+        --surface: #ffffff;
+        --surface2: #fbfbf8;
+        --text: #0f1419;
+        --muted: #6b7280;
+        --border: #1f2937;
+        --line: #e5e7eb;
+        --line2: #f3f4f6;
+        --accent: #dc2626;
+        --hover: #fef2f2;
+        --ok-bg: #dcfce7;
+        --ok-fg: #14532d;
+        --warn-bg: #fef3c7;
+        --warn-fg: #78350f;
+        --err-bg: #fee2e2;
+        --err-fg: #7f1d1d;
+        --sale: #16a34a;
+        --shadow: 0 12px 30px rgba(15, 20, 25, 0.08);
+      }
+      * {
+        box-sizing: border-box;
+        margin: 0;
+        padding: 0;
+      }
+      html,
+      body {
+        height: 100%;
+      }
+      body {
+        font-family: "IBM Plex Sans", sans-serif;
+        background: var(--bg);
+        color: var(--text);
+        font-size: 13px;
+        line-height: 1.4;
+        overflow: hidden;
+      }
+      .mono {
+        font-family: "IBM Plex Mono", monospace;
+      }
+      ::selection {
+        background: var(--accent);
+        color: white;
+      }
+      header {
+        height: 54px;
+        border-bottom: 2px solid var(--border);
+        padding: 14px 24px;
+        display: flex;
+        justify-content: space-between;
+        align-items: baseline;
+        background: var(--surface);
+      }
+      header h1 {
+        font-family: "IBM Plex Mono", monospace;
+        font-weight: 600;
+        font-size: 16px;
+        letter-spacing: 0.02em;
+      }
+      header h1::before {
+        content: "▸ ";
+        color: var(--accent);
+      }
+      header .meta {
+        font-family: "IBM Plex Mono", monospace;
+        font-size: 11px;
+        color: var(--muted);
+      }
+      header .meta strong {
+        color: var(--text);
+      }
+
+      main {
+        display: grid;
+        grid-template-columns: 300px 1fr 340px;
+        height: calc(100vh - 54px);
+      }
+      aside {
+        border-right: 1px solid var(--line);
+        background: var(--surface);
+        overflow-y: auto;
+        padding: 4px 0;
+      }
+      aside .group {
+        padding: 12px 16px;
+        border-bottom: 1px solid var(--line2);
+      }
+      aside h3 {
+        font-family: "IBM Plex Mono", monospace;
+        font-size: 10px;
+        font-weight: 600;
+        color: var(--muted);
+        letter-spacing: 0.1em;
+        text-transform: uppercase;
+        margin-bottom: 8px;
+      }
+      aside .chips {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 4px;
+      }
+      label.chip {
+        display: inline-block;
+        padding: 4px 9px;
+        border: 1px solid var(--line);
+        cursor: pointer;
+        user-select: none;
+        font-family: "IBM Plex Mono", monospace;
+        font-size: 11px;
+        background: var(--surface);
+        color: var(--muted);
+        transition: all 0.08s;
+      }
+      label.chip:hover {
+        border-color: var(--text);
+        color: var(--text);
+      }
+      label.chip input {
+        display: none;
+      }
+      label.chip.active {
+        background: var(--text);
+        color: var(--bg);
+        border-color: var(--text);
+      }
+      label.chip.wide {
+        width: 100%;
+        text-align: center;
+      }
+      .range {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+      }
+      .range input,
+      .search,
+      select.small {
+        width: 0;
+        flex: 1;
+        padding: 6px 8px;
+        border: 1px solid var(--line);
+        font-family: "IBM Plex Mono", monospace;
+        font-size: 11px;
+        color: var(--text);
+        background: var(--surface);
+      }
+      .search {
+        width: 100%;
+      }
+      .range input:focus,
+      .search:focus,
+      select.small:focus {
+        outline: 1px solid var(--accent);
+        border-color: var(--accent);
+      }
+      .range span {
+        color: var(--muted);
+        font-family: "IBM Plex Mono", monospace;
+      }
+      button.reset,
+      button.secondary {
+        width: 100%;
+        background: var(--surface);
+        border: 1px solid var(--border);
+        color: var(--text);
+        padding: 8px;
+        font-family: "IBM Plex Mono", monospace;
+        font-size: 11px;
+        cursor: pointer;
+        letter-spacing: 0.05em;
+      }
+      button.reset:hover,
+      button.secondary:hover {
+        background: var(--text);
+        color: var(--bg);
+      }
+
+      .content {
+        display: grid;
+        grid-template-rows: auto 1fr;
+        overflow: hidden;
+        min-width: 0;
+      }
+      .plot-section {
+        padding: 14px 18px 6px;
+        border-bottom: 1px solid var(--line);
+        background: var(--surface);
+      }
+      .plot-controls {
+        display: flex;
+        gap: 14px;
+        margin-bottom: 8px;
+        font-family: "IBM Plex Mono", monospace;
+        font-size: 11px;
+        flex-wrap: wrap;
+        align-items: center;
+      }
+      .plot-controls label {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        color: var(--muted);
+      }
+      .plot-controls label strong {
+        color: var(--text);
+        font-weight: 500;
+      }
+      .plot-controls select {
+        border: 1px solid var(--line);
+        padding: 3px 6px;
+        font-family: "IBM Plex Mono", monospace;
+        font-size: 11px;
+        background: var(--surface);
+        color: var(--text);
+        cursor: pointer;
+      }
+      .plot-controls input[type="checkbox"] {
+        accent-color: var(--accent);
+      }
+      #plot {
+        width: 100%;
+        height: 330px;
+      }
+
+      .table-section {
+        overflow: auto;
+        background: var(--surface);
+      }
+      .summary {
+        position: sticky;
+        top: 0;
+        background: var(--surface);
+        padding: 8px 18px;
+        border-bottom: 1px solid var(--line);
+        font-family: "IBM Plex Mono", monospace;
+        font-size: 11px;
+        color: var(--muted);
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        z-index: 4;
+        gap: 10px;
+      }
+      .summary strong {
+        color: var(--text);
+        font-weight: 600;
+      }
+      table {
+        width: 100%;
+        border-collapse: collapse;
+        font-size: 12px;
+      }
+      thead {
+        position: sticky;
+        top: 33px;
+        z-index: 3;
+      }
+      th {
+        background: var(--bg);
+        border-bottom: 2px solid var(--border);
+        padding: 7px 10px;
+        text-align: left;
+        font-family: "IBM Plex Mono", monospace;
+        font-size: 10px;
+        font-weight: 600;
+        text-transform: uppercase;
+        letter-spacing: 0.05em;
+        cursor: pointer;
+        user-select: none;
+        white-space: nowrap;
+        color: var(--text);
+      }
+      th .sort {
+        color: var(--muted);
+        margin-left: 3px;
+      }
+      th.sorted-asc .sort::before {
+        content: "▲";
+        color: var(--accent);
+      }
+      th.sorted-desc .sort::before {
+        content: "▼";
+        color: var(--accent);
+      }
+      th .sort::before {
+        content: "▲▼";
+        font-size: 8px;
+        opacity: 0.5;
+      }
+      th:hover {
+        color: var(--accent);
+      }
+      th.num,
+      td.num {
+        text-align: right;
+      }
+      th.ctr,
+      td.ctr {
+        text-align: center;
+      }
+      td {
+        padding: 7px 10px;
+        border-bottom: 1px solid var(--line2);
+        vertical-align: middle;
+      }
+      td.mono-td,
+      td.num {
+        font-family: "IBM Plex Mono", monospace;
+        font-size: 11.5px;
+      }
+      tbody tr {
+        cursor: pointer;
+      }
+      tbody tr:hover {
+        background: var(--hover);
+      }
+      tbody tr.highlight,
+      tbody tr.selected {
+        background: var(--hover);
+        box-shadow: inset 3px 0 0 var(--accent);
+      }
+      tbody tr.muted td {
+        color: var(--muted);
+      }
+      .thumb {
+        width: 52px;
+        height: 42px;
+        object-fit: contain;
+        background: white;
+        border: 1px solid var(--line);
+        display: block;
+      }
+      .stock {
+        display: inline-block;
+        padding: 1px 6px;
+        font-family: "IBM Plex Mono", monospace;
+        font-size: 9.5px;
+        text-transform: uppercase;
+        letter-spacing: 0.05em;
+        font-weight: 500;
+        white-space: nowrap;
+      }
+      .stock.in_stock {
+        background: var(--ok-bg);
+        color: var(--ok-fg);
+      }
+      .stock.low_stock {
+        background: var(--warn-bg);
+        color: var(--warn-fg);
+      }
+      .stock.out_of_stock {
+        background: var(--err-bg);
+        color: var(--err-fg);
+      }
+      .stock.unknown {
+        background: var(--line2);
+        color: var(--muted);
+      }
+      .badge {
+        display: inline-block;
+        padding: 1px 5px;
+        border: 1px solid currentColor;
+        font-family: "IBM Plex Mono", monospace;
+        font-size: 9px;
+        text-transform: uppercase;
+        letter-spacing: 0.05em;
+        margin-left: 4px;
+        vertical-align: middle;
+      }
+      .badge.enc {
+        color: var(--accent);
+      }
+      .badge.sale {
+        color: var(--sale);
+      }
+      .title-cell {
+        line-height: 1.3;
+        min-width: 280px;
+      }
+      .title-cell .sub {
+        display: block;
+        font-family: "IBM Plex Mono", monospace;
+        font-size: 10px;
+        color: var(--muted);
+        margin-top: 1px;
+      }
+      .price-cell .was {
+        text-decoration: line-through;
+        color: var(--muted);
+        margin-right: 4px;
+        font-size: 10px;
+      }
+      .empty {
+        padding: 60px 20px;
+        text-align: center;
+        color: var(--muted);
+        font-family: "IBM Plex Mono", monospace;
+        font-size: 12px;
+      }
+
+      .details {
+        border-left: 1px solid var(--line);
+        background: var(--surface2);
+        overflow: auto;
+      }
+      .details-inner {
+        padding: 16px;
+      }
+      .details .empty-detail {
+        color: var(--muted);
+        font-family: "IBM Plex Mono", monospace;
+        font-size: 12px;
+        padding: 28px 16px;
+      }
+      .product-card {
+        background: var(--surface);
+        border: 1px solid var(--border);
+        box-shadow: var(--shadow);
+      }
+      .product-card img {
+        width: 100%;
+        height: 220px;
+        object-fit: contain;
+        background: white;
+        border-bottom: 1px solid var(--line);
+      }
+      .product-card .body {
+        padding: 14px;
+      }
+      .product-card h2 {
+        font-size: 16px;
+        line-height: 1.25;
+        margin-bottom: 8px;
+      }
+      .product-card .subline {
+        font-family: "IBM Plex Mono", monospace;
+        color: var(--muted);
+        font-size: 11px;
+        margin-bottom: 10px;
+      }
+      .kv {
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+        border-top: 1px solid var(--line);
+        margin-top: 12px;
+      }
+      .kv div {
+        padding: 8px 0;
+        border-bottom: 1px solid var(--line2);
+      }
+      .kv div:nth-child(odd) {
+        padding-right: 8px;
+      }
+      .kv div:nth-child(even) {
+        padding-left: 8px;
+      }
+      .kv .k {
+        display: block;
+        font-family: "IBM Plex Mono", monospace;
+        font-size: 9px;
+        text-transform: uppercase;
+        letter-spacing: 0.06em;
+        color: var(--muted);
+      }
+      .kv .v {
+        display: block;
+        font-family: "IBM Plex Mono", monospace;
+        font-size: 12px;
+        margin-top: 2px;
+      }
+      .description {
+        margin-top: 12px;
+        color: #374151;
+        font-size: 12px;
+        direction: rtl;
+        text-align: right;
+        max-height: 180px;
+        overflow: auto;
+        border-top: 1px solid var(--line);
+        padding-top: 10px;
+      }
+      .actions {
+        display: flex;
+        gap: 8px;
+        margin-top: 12px;
+      }
+      .actions a,
+      .actions button {
+        flex: 1;
+        text-align: center;
+        text-decoration: none;
+        background: var(--text);
+        color: var(--bg);
+        border: 1px solid var(--text);
+        padding: 8px;
+        font-family: "IBM Plex Mono", monospace;
+        font-size: 11px;
+        cursor: pointer;
+      }
+      .actions button {
+        background: var(--surface);
+        color: var(--text);
+      }
+
+      #drop {
+        position: fixed;
+        inset: 54px 0 0 0;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        background: var(--bg);
+        z-index: 20;
+        cursor: pointer;
+      }
+      #drop .target {
+        border: 2px dashed var(--border);
+        background: var(--surface);
+        padding: 72px 96px;
+        text-align: center;
+        box-shadow: var(--shadow);
+      }
+      #drop.dragover .target {
+        background: var(--hover);
+        border-color: var(--accent);
+      }
+      #drop h2 {
+        font-family: "IBM Plex Mono", monospace;
+        font-size: 14px;
+        margin-bottom: 10px;
+        letter-spacing: 0.04em;
+      }
+      #drop p {
+        color: var(--muted);
+        font-family: "IBM Plex Mono", monospace;
+        font-size: 12px;
+        line-height: 1.7;
+      }
+      #drop code {
+        background: var(--bg);
+        border: 1px solid var(--line);
+        padding: 2px 6px;
+      }
+      .modebar {
+        display: none !important;
+      }
+    </style>
+  </head>
+  <body>
+    <header>
+      <h1>MOTOR_PICKER</h1>
+      <div class="meta" id="meta">loading default CSV…</div>
+    </header>
+
+    <div id="drop">
+      <div class="target">
+        <h2>LOADING DEFAULT CSV</h2>
+        <p>
+          default data is loaded from <code>default_motors_data.js</code
+          ><br />drop/click here to load another CSV
+        </p>
+      </div>
+    </div>
+
+    <main id="app" style="display: none">
+      <aside>
+        <div class="group">
+          <h3>Search</h3>
+          <input
+            id="search"
+            class="search"
+            placeholder="title, catalog, specs…"
+          />
+        </div>
+        <div class="group">
+          <h3>Diameter (mm)</h3>
+          <div class="chips" id="filter-diameter"></div>
+        </div>
+        <div class="group">
+          <h3>Voltage (V)</h3>
+          <div class="chips" id="filter-voltage"></div>
+        </div>
+        <div class="group">
+          <h3>Category</h3>
+          <div class="chips" id="filter-category"></div>
+        </div>
+        <div class="group">
+          <h3>Shaft shape</h3>
+          <div class="chips" id="filter-shaft-shape"></div>
+        </div>
+        <div class="group">
+          <h3>Encoder</h3>
+          <div class="chips" id="filter-encoder">
+            <label class="chip active"
+              ><input type="radio" name="enc" value="any" checked />Any</label
+            >
+            <label class="chip"
+              ><input type="radio" name="enc" value="yes" />Required</label
+            >
+            <label class="chip"
+              ><input type="radio" name="enc" value="no" />None</label
+            >
+          </div>
+        </div>
+        <div class="group">
+          <h3>Stock / Sale</h3>
+          <div class="chips">
+            <label class="chip wide" id="chip-stock"
+              ><input type="checkbox" id="in-stock-only" />In stock only</label
+            >
+            <label class="chip wide" id="chip-sale"
+              ><input type="checkbox" id="sale-only" />Sale only</label
+            >
+          </div>
+        </div>
+        <div class="group">
+          <h3>Price · ₪</h3>
+          <div class="range">
+            <input
+              type="number"
+              id="price-min"
+              placeholder="min"
+              step="any"
+            /><span>–</span
+            ><input type="number" id="price-max" placeholder="max" step="any" />
+          </div>
+        </div>
+        <div class="group">
+          <h3>RPM</h3>
+          <div class="range">
+            <input
+              type="number"
+              id="rpm-min"
+              placeholder="min"
+              step="any"
+            /><span>–</span
+            ><input type="number" id="rpm-max" placeholder="max" step="any" />
+          </div>
+        </div>
+        <div class="group">
+          <h3>Gear Ratio (·:1)</h3>
+          <div class="range">
+            <input
+              type="number"
+              id="gear-min"
+              placeholder="min"
+              step="any"
+            /><span>–</span
+            ><input type="number" id="gear-max" placeholder="max" step="any" />
+          </div>
+        </div>
+        <div class="group">
+          <h3>Torque · kg-cm</h3>
+          <div class="range">
+            <input
+              type="number"
+              id="torque-min"
+              placeholder="min"
+              step="any"
+            /><span>–</span
+            ><input
+              type="number"
+              id="torque-max"
+              placeholder="max"
+              step="any"
+            />
+          </div>
+        </div>
+        <div class="group">
+          <h3>Weight · g</h3>
+          <div class="range">
+            <input
+              type="number"
+              id="weight-min"
+              placeholder="min"
+              step="any"
+            /><span>–</span
+            ><input
+              type="number"
+              id="weight-max"
+              placeholder="max"
+              step="any"
+            />
+          </div>
+        </div>
+        <div class="group">
+          <button class="reset" id="reset-btn">RESET FILTERS</button>
+        </div>
+        <div class="group">
+          <button class="secondary" id="load-csv-btn">LOAD CSV</button
+          ><input
+            type="file"
+            id="file-input"
+            accept=".csv"
+            style="display: none"
+          />
+        </div>
+      </aside>
+
+      <div class="content">
+        <section class="plot-section">
+          <div class="plot-controls">
+            <label
+              ><strong>X</strong>
+              <select id="x-axis"></select
+            ></label>
+            <label
+              ><strong>Y</strong>
+              <select id="y-axis"></select
+            ></label>
+            <label
+              ><strong>color</strong>
+              <select id="color-by"></select
+            ></label>
+            <label><input type="checkbox" id="log-x" /> log X</label>
+            <label><input type="checkbox" id="log-y" /> log Y</label>
+            <label style="margin-left: auto; color: var(--muted)"
+              >click point/row → inspect</label
+            >
+          </div>
+          <div id="plot"></div>
+        </section>
+        <section class="table-section">
+          <div class="summary">
+            <div>
+              showing <strong id="count-filtered">0</strong> /
+              <strong id="count-total">0</strong> motors
+            </div>
+            <div class="hint">double-click row → open product</div>
+          </div>
+          <table>
+            <thead>
+              <tr id="thead-row"></tr>
+            </thead>
+            <tbody id="tbody"></tbody>
+          </table>
+        </section>
+      </div>
+
+      <section class="details">
+        <div id="details" class="details-inner">
+          <div class="empty-detail">
+            Select a motor to see image, description, and full specs.
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <script>
+      let allRows = [];
+      let filtered = [];
+      let selectedProductId = null;
+      let sortBy = null;
+      let sortDir = 1;
+      let plotBound = false;
+
+      const NUMERIC_FIELDS = [
+        "diameter_mm",
+        "voltage_v",
+        "product_id",
+        "rpm",
+        "price_ils",
+        "original_price_ils",
+        "shaft_length_mm",
+        "shaft_diameter_mm",
+        "weight_g",
+        "torque_kg_cm",
+      ];
+      const AXIS_OPTIONS = [
+        { key: "rpm", label: "RPM" },
+        { key: "gear_ratio_num", label: "Gear ratio" },
+        { key: "torque_kg_cm", label: "Torque · kg-cm" },
+        { key: "price_ils", label: "Price · ₪" },
+        { key: "weight_g", label: "Weight · g" },
+        { key: "diameter_mm", label: "Diameter · mm" },
+        { key: "voltage_v", label: "Voltage · V" },
+        { key: "shaft_length_mm", label: "Shaft length · mm" },
+        { key: "shaft_diameter_mm", label: "Shaft diameter · mm" },
+      ];
+      const COLOR_OPTIONS = [
+        { key: "diameter_mm", label: "Diameter" },
+        { key: "voltage_v", label: "Voltage" },
+        { key: "has_encoder", label: "Encoder" },
+        { key: "stock", label: "Stock" },
+        { key: "shaft_shape", label: "Shaft shape" },
+        { key: "category", label: "Category" },
+      ];
+      const COLS = [
+        { key: "image_url", label: "Img", cls: "ctr" },
+        { key: "catalog_number", label: "Catalog", cls: "mono-td" },
+        { key: "title", label: "Title" },
+        { key: "category", label: "Category", cls: "mono-td" },
+        { key: "diameter_mm", label: "Ø", cls: "num" },
+        { key: "voltage_v", label: "V", cls: "num" },
+        { key: "rpm", label: "RPM", cls: "num" },
+        { key: "gear_ratio", label: "Gear", cls: "mono-td" },
+        { key: "torque_kg_cm", label: "Torque", cls: "num" },
+        { key: "shaft_shape", label: "Shaft", cls: "ctr" },
+        { key: "shaft_diameter_mm", label: "Shaft Ø", cls: "num" },
+        { key: "shaft_length_mm", label: "Shaft L", cls: "num" },
+        { key: "has_encoder", label: "Enc", cls: "ctr" },
+        { key: "weight_g", label: "g", cls: "num" },
+        { key: "price_ils", label: "₪", cls: "num" },
+        { key: "stock", label: "Stock" },
+      ];
+      const PALETTE = [
+        "#DC2626",
+        "#2563EB",
+        "#16A34A",
+        "#D97706",
+        "#7C3AED",
+        "#0891B2",
+        "#DB2777",
+        "#475569",
+        "#111827",
+        "#65A30D",
+      ];
+
+      window.__plotlyReady.catch((err) => {
+        document.getElementById("meta").innerHTML =
+          '<strong style="color:#DC2626">Plotly failed to load</strong> · check ad blocker/CDN access';
+        console.error(err);
+      });
+
+      const drop = document.getElementById("drop");
+      const fileInput = document.getElementById("file-input");
+      drop.addEventListener("click", () => fileInput.click());
+      drop.addEventListener("dragover", (e) => {
+        e.preventDefault();
+        drop.classList.add("dragover");
+      });
+      drop.addEventListener("dragleave", () =>
+        drop.classList.remove("dragover"),
+      );
+      drop.addEventListener("drop", (e) => {
+        e.preventDefault();
+        drop.classList.remove("dragover");
+        if (e.dataTransfer.files[0]) loadCSV(e.dataTransfer.files[0]);
+      });
+      document
+        .getElementById("load-csv-btn")
+        .addEventListener("click", () => fileInput.click());
+      fileInput.addEventListener("change", (e) => {
+        if (e.target.files[0]) loadCSV(e.target.files[0]);
+      });
+
+      function loadCSV(file) {
+        Promise.all([window.__plotlyReady, window.__papaReady])
+          .then(() => {
+            if (!window.Papa) throw new Error("PapaParse unavailable");
+            Papa.parse(file, {
+              header: true,
+              skipEmptyLines: true,
+              complete: (res) => setRows(res.data, file.name),
+              error: (err) => alert("CSV parse error: " + err.message),
+            });
+          })
+          .catch((err) => {
+            alert(
+              "Could not load required libraries. Check ad blocker/CDN access, then refresh and try again.",
+            );
+            console.error(err);
+          });
+      }
+      function setRows(rows, sourceLabel) {
+        allRows = rows.map(parseRow).filter((r) => r.title || r.catalog_number);
+        selectedProductId = allRows[0]?.product_id ?? null;
+        sortBy = null;
+        sortDir = 1;
+        document.getElementById("meta").innerHTML =
+          "<strong>" +
+          allRows.length +
+          "</strong> motors · " +
+          escapeHTML(sourceLabel);
+        document.getElementById("drop").style.display = "none";
+        document.getElementById("app").style.display = "grid";
+        initFilters();
+        initPlotControls();
+        initTableHead();
+        bindInputs();
+        render();
+      }
+      function parseRow(r) {
+        r = Object.assign({}, r);
+        for (const k of NUMERIC_FIELDS) {
+          const v = parseFloat(r[k]);
+          r[k] = isNaN(v) ? null : v;
+        }
+        r.gear_ratio_num = null;
+        if (r.gear_ratio) {
+          const m = String(r.gear_ratio).match(/[\d.]+/);
+          if (m) r.gear_ratio_num = parseFloat(m[0]);
+        }
+        r.torque_raw = firstValue(r, [
+          "torque",
+          "torque_kg_cm",
+          "stall_torque",
+          "stall_torque_kg_cm",
+          "spec_he__כח סיבוב",
+          "כח סיבוב",
+          "כח_סיבוב",
+          "כוח סיבוב",
+          "כוח_סיבוב",
+        ]);
+        r.torque_kg_cm = parseTorqueKgCm(r.torque_raw);
+        r.torque_n_cm =
+          r.torque_kg_cm == null ? null : r.torque_kg_cm * 9.80665;
+        for (const k of [
+          "has_encoder",
+          "on_sale",
+          "stock",
+          "shaft_shape",
+          "category",
+          "catalog_number",
+          "description",
+          "image_url",
+          "full_image_url",
+          "motor_dim",
+          "weight",
+          "currency",
+        ]) {
+          if (r[k] == null) r[k] = "";
+        }
+        return r;
+      }
+      function initFilters() {
+        makeNumChips("filter-diameter", "diameter_mm", (v) => String(v));
+        makeNumChips("filter-voltage", "voltage_v", (v) => v + "V");
+        makeTextChips("filter-category", "category");
+        makeTextChips("filter-shaft-shape", "shaft_shape");
+        document.querySelectorAll("aside label.chip input").forEach(
+          (inp) =>
+            (inp.onchange = () => {
+              const label = inp.closest("label");
+              if (inp.type === "radio") {
+                label.parentElement
+                  .querySelectorAll("label.chip")
+                  .forEach((l) => l.classList.remove("active"));
+                label.classList.add("active");
+              } else label.classList.toggle("active", inp.checked);
+              render();
+            }),
+        );
+      }
+      function makeNumChips(id, field, labelFn) {
+        const vals = [
+          ...new Set(allRows.map((r) => r[field]).filter((v) => v != null)),
+        ].sort((a, b) => a - b);
+        document.getElementById(id).innerHTML = vals
+          .map(
+            (v) =>
+              `<label class="chip active"><input type="checkbox" data-field="${field}" data-val="${v}" checked>${labelFn(v)}</label>`,
+          )
+          .join("");
+      }
+      function makeTextChips(id, field) {
+        const vals = [
+          ...new Set(allRows.map((r) => r[field]).filter(Boolean)),
+        ].sort(naturalSort);
+        document.getElementById(id).innerHTML = vals
+          .map(
+            (v) =>
+              `<label class="chip active"><input type="checkbox" data-field="${field}" data-val="${escapeAttr(v)}" checked>${escapeHTML(v)}</label>`,
+          )
+          .join("");
+      }
+      function bindInputs() {
+        [
+          "search",
+          "price-min",
+          "price-max",
+          "rpm-min",
+          "rpm-max",
+          "gear-min",
+          "gear-max",
+          "torque-min",
+          "torque-max",
+          "weight-min",
+          "weight-max",
+        ].forEach((id) => {
+          const el = document.getElementById(id);
+          el.oninput = render;
+        });
+        document.getElementById("reset-btn").onclick = resetFilters;
+      }
+      function initPlotControls() {
+        const fill = (id, opts, def) => {
+          const sel = document.getElementById(id);
+          sel.innerHTML = opts
+            .map(
+              (o) =>
+                `<option value="${o.key}" ${o.key === def ? "selected" : ""}>${o.label}</option>`,
+            )
+            .join("");
+          sel.onchange = render;
+        };
+        fill("x-axis", AXIS_OPTIONS, "rpm");
+        fill("y-axis", AXIS_OPTIONS, "gear_ratio_num");
+        fill("color-by", COLOR_OPTIONS, "diameter_mm");
+        document.getElementById("log-x").onchange = render;
+        document.getElementById("log-x").checked = true;
+        document.getElementById("log-y").onchange = render;
+        document.getElementById("log-y").checked = true;
+      }
+      function initTableHead() {
+        document.getElementById("thead-row").innerHTML = COLS.map(
+          (c) =>
+            `<th data-key="${c.key}" class="${c.cls === "num" ? "num" : c.cls === "ctr" ? "ctr" : ""}">${c.label}<span class="sort"></span></th>`,
+        ).join("");
+        document.querySelectorAll("th[data-key]").forEach(
+          (th) =>
+            (th.onclick = () => {
+              const k = th.dataset.key;
+              if (sortBy === k) sortDir *= -1;
+              else {
+                sortBy = k;
+                sortDir = 1;
+              }
+              render();
+            }),
+        );
+        const tb = document.getElementById("tbody");
+        tb.onclick = (e) => {
+          const tr = e.target.closest("tr");
+          if (!tr) return;
+          const idx = parseInt(tr.dataset.idx);
+          const row = filtered[idx];
+          if (row) {
+            selectedProductId = row.product_id;
+            renderDetails(row);
+            highlightSelection();
+          }
+        };
+        tb.ondblclick = (e) => {
+          const tr = e.target.closest("tr");
+          if (!tr) return;
+          const row = filtered[parseInt(tr.dataset.idx)];
+          if (row?.product_url) window.open(row.product_url, "_blank");
+        };
+      }
+      function resetFilters() {
+        document
+          .querySelectorAll(
+            "#filter-diameter input,#filter-voltage input,#filter-category input,#filter-shaft-shape input",
+          )
+          .forEach((i) => {
+            i.checked = true;
+            i.closest("label").classList.add("active");
+          });
+        ["in-stock-only", "sale-only"].forEach((id) => {
+          const i = document.getElementById(id);
+          i.checked = false;
+          i.closest("label").classList.remove("active");
+        });
+        document.querySelectorAll("#filter-encoder input").forEach((r) => {
+          r.checked = r.value === "any";
+          r.closest("label").classList.toggle("active", r.value === "any");
+        });
+        [
+          "search",
+          "price-min",
+          "price-max",
+          "rpm-min",
+          "rpm-max",
+          "gear-min",
+          "gear-max",
+          "torque-min",
+          "torque-max",
+          "weight-min",
+          "weight-max",
+        ].forEach((id) => (document.getElementById(id).value = ""));
+        render();
+      }
+      function applyFilters() {
+        const checkedNums = (sel) =>
+          new Set(
+            [...document.querySelectorAll(sel + " input:checked")].map((i) =>
+              parseFloat(i.dataset.val),
+            ),
+          );
+        const checkedText = (sel) =>
+          new Set(
+            [...document.querySelectorAll(sel + " input:checked")].map(
+              (i) => i.dataset.val,
+            ),
+          );
+        const dSet = checkedNums("#filter-diameter"),
+          vSet = checkedNums("#filter-voltage"),
+          cSet = checkedText("#filter-category"),
+          sSet = checkedText("#filter-shaft-shape");
+        const enc = document.querySelector(
+          "#filter-encoder input:checked",
+        ).value;
+        const inStock = document.getElementById("in-stock-only").checked,
+          saleOnly = document.getElementById("sale-only").checked;
+        const q = document.getElementById("search").value.trim().toLowerCase();
+        const num = (id) => {
+          const v = parseFloat(document.getElementById(id).value);
+          return isNaN(v) ? null : v;
+        };
+        const ranges = {
+          price: [num("price-min"), num("price-max"), "price_ils"],
+          rpm: [num("rpm-min"), num("rpm-max"), "rpm"],
+          gear: [num("gear-min"), num("gear-max"), "gear_ratio_num"],
+          torque: [num("torque-min"), num("torque-max"), "torque_kg_cm"],
+          weight: [num("weight-min"), num("weight-max"), "weight_g"],
+        };
+        return allRows.filter((r) => {
+          if (!dSet.has(r.diameter_mm) || !vSet.has(r.voltage_v)) return false;
+          if (r.category && !cSet.has(r.category)) return false;
+          if (r.shaft_shape && !sSet.has(r.shaft_shape)) return false;
+          if (enc === "yes" && r.has_encoder !== "yes") return false;
+          if (enc === "no" && r.has_encoder !== "no") return false;
+          if (inStock && r.stock !== "in_stock") return false;
+          if (saleOnly && r.on_sale !== "yes") return false;
+          for (const key in ranges) {
+            const [lo, hi, f] = ranges[key],
+              val = r[f];
+            if (lo != null && (val == null || val < lo)) return false;
+            if (hi != null && (val == null || val > hi)) return false;
+          }
+          if (q) {
+            const hay = [
+              r.title,
+              r.catalog_number,
+              r.category,
+              r.motor_dim,
+              r.gear_ratio,
+              r.torque_raw,
+              r.torque_kg_cm,
+              r.shaft_shape,
+              r.description,
+              r.weight,
+              r.product_id,
+            ]
+              .join(" ")
+              .toLowerCase();
+            if (!hay.includes(q)) return false;
+          }
+          return true;
+        });
+      }
+      function render() {
+        filtered = applyFilters();
+        if (sortBy)
+          filtered.sort((a, b) => compareRows(a, b, sortBy) * sortDir);
+        document.getElementById("count-filtered").textContent = filtered.length;
+        document.getElementById("count-total").textContent = allRows.length;
+        renderPlot();
+        renderTable();
+        const row =
+          filtered.find((r) => r.product_id === selectedProductId) ||
+          filtered[0];
+        if (row) {
+          selectedProductId = row.product_id;
+          renderDetails(row);
+        } else renderDetails(null);
+      }
+      function compareRows(a, b, k) {
+        let av = a[k],
+          bv = b[k];
+        if (k === "gear_ratio") {
+          av = a.gear_ratio_num;
+          bv = b.gear_ratio_num;
+        }
+        if (av == null && bv == null) return 0;
+        if (av == null) return 1;
+        if (bv == null) return -1;
+        if (typeof av === "number" && typeof bv === "number") return av - bv;
+        return String(av).localeCompare(String(bv), undefined, {
+          numeric: true,
+        });
+      }
+      function renderPlot() {
+        if (!window.Plotly) return;
+        const xKey = document.getElementById("x-axis").value,
+          yKey = document.getElementById("y-axis").value,
+          cKey = document.getElementById("color-by").value;
+        const groups = {};
+        filtered.forEach((r, i) => {
+          if (r[xKey] == null || r[yKey] == null) return;
+          const k = r[cKey] == null || r[cKey] === "" ? "—" : r[cKey];
+          if (!groups[k])
+            groups[k] = { x: [], y: [], idx: [], text: [], symbols: [] };
+          groups[k].x.push(r[xKey]);
+          groups[k].y.push(r[yKey]);
+          groups[k].idx.push(i);
+          groups[k].symbols.push(
+            r.has_encoder === "yes" ? "diamond" : "circle",
+          );
+          groups[k].text.push(
+            `<b>${escapeHTML(r.title)}</b><br>${escapeHTML(r.catalog_number || "")}<br>${r.rpm ?? "?"} RPM · ${r.gear_ratio || "?"} · ${r.torque_kg_cm ?? "?"} kg-cm · ${r.weight_g ?? "?"}g<br><b>${r.price_ils ?? "?"} ₪</b> · ${r.stock || "unknown"}`,
+          );
+        });
+        const traces = Object.keys(groups)
+          .sort(naturalSort)
+          .map((k, i) => ({
+            x: groups[k].x,
+            y: groups[k].y,
+            customdata: groups[k].idx,
+            mode: "markers",
+            type: "scatter",
+            name: String(k),
+            text: groups[k].text,
+            hovertemplate: "%{text}<extra></extra>",
+            marker: {
+              size: 11,
+              color: PALETTE[i % PALETTE.length],
+              symbol: groups[k].symbols,
+              line: { color: "#0F1419", width: 0.8 },
+              opacity: 0.88,
+            },
+          }));
+        const xLabel = AXIS_OPTIONS.find((o) => o.key === xKey).label,
+          yLabel = AXIS_OPTIONS.find((o) => o.key === yKey).label;
+        const layout = {
+          margin: { l: 60, r: 18, t: 8, b: 42 },
+          xaxis: {
+            title: { text: xLabel, font: { size: 11 } },
+            gridcolor: "#E5E7EB",
+            zerolinecolor: "#9CA3AF",
+            type: document.getElementById("log-x").checked ? "log" : "linear",
+            tickfont: { size: 10 },
+          },
+          yaxis: {
+            title: { text: yLabel, font: { size: 11 } },
+            gridcolor: "#E5E7EB",
+            zerolinecolor: "#9CA3AF",
+            type: document.getElementById("log-y").checked ? "log" : "linear",
+            tickfont: { size: 10 },
+          },
+          plot_bgcolor: "#FFFFFF",
+          paper_bgcolor: "#FFFFFF",
+          font: {
+            family: "IBM Plex Sans, sans-serif",
+            size: 11,
+            color: "#0F1419",
+          },
+          legend: {
+            font: { family: "IBM Plex Mono, monospace", size: 10 },
+            x: 1,
+            xanchor: "right",
+            y: 1,
+            yanchor: "top",
+            bgcolor: "rgba(255,255,255,.85)",
+            bordercolor: "#1F2937",
+            borderwidth: 1,
+          },
+          hoverlabel: {
+            font: { family: "IBM Plex Mono, monospace", size: 11 },
+            bgcolor: "#FFFFFF",
+            bordercolor: "#0F1419",
+            align: "left",
+          },
+        };
+        Plotly.react("plot", traces, layout, {
+          displayModeBar: false,
+          responsive: true,
+        });
+        if (!plotBound) bindPlotEvents();
+      }
+      function bindPlotEvents() {
+        const plot = document.getElementById("plot");
+        plot.on("plotly_click", (e) => {
+          const row = filtered[e.points[0].customdata];
+          if (row) {
+            selectedProductId = row.product_id;
+            renderDetails(row);
+            highlightSelection();
+          }
+        });
+        plot.on("plotly_hover", (e) => {
+          document
+            .querySelectorAll("tbody tr.highlight")
+            .forEach((tr) => tr.classList.remove("highlight"));
+          const tr = document.querySelector(
+            `tbody tr[data-idx="${e.points[0].customdata}"]`,
+          );
+          if (tr) {
+            tr.classList.add("highlight");
+            tr.scrollIntoView({ block: "nearest" });
+          }
+        });
+        plot.on("plotly_unhover", () =>
+          document
+            .querySelectorAll("tbody tr.highlight")
+            .forEach((tr) => tr.classList.remove("highlight")),
+        );
+        plotBound = true;
+      }
+      function renderTable() {
+        document.querySelectorAll("th").forEach((th) => {
+          th.classList.remove("sorted-asc", "sorted-desc");
+          if (th.dataset.key === sortBy)
+            th.classList.add(sortDir > 0 ? "sorted-asc" : "sorted-desc");
+        });
+        const tb = document.getElementById("tbody");
+        if (!filtered.length) {
+          tb.innerHTML = `<tr><td colspan="${COLS.length}" class="empty">No motors match the current filters.</td></tr>`;
+          return;
+        }
+        tb.innerHTML = filtered
+          .map(
+            (r, i) =>
+              `<tr data-idx="${i}" class="${r.stock === "out_of_stock" ? "muted" : ""} ${r.product_id === selectedProductId ? "selected" : ""}">${COLS.map((c) => cellHTML(r, c)).join("")}</tr>`,
+          )
+          .join("");
+      }
+      function cellHTML(r, c) {
+        const cls =
+          c.cls === "num"
+            ? "num"
+            : c.cls === "ctr"
+              ? "ctr"
+              : c.cls === "mono-td"
+                ? "mono-td"
+                : "";
+        if (c.key === "image_url")
+          return `<td class="ctr">${r.image_url ? `<img class="thumb" src="${escapeAttr(r.image_url)}" alt="">` : "—"}</td>`;
+        if (c.key === "stock") {
+          const s = r.stock || "unknown";
+          return `<td><span class="stock ${s}">${s.replace("_", " ")}</span></td>`;
+        }
+        if (c.key === "has_encoder")
+          return `<td class="ctr">${r.has_encoder === "yes" ? '<span class="badge enc">ENC</span>' : '<span style="color:var(--muted)">—</span>'}</td>`;
+        if (c.key === "title") {
+          const sale =
+            r.on_sale === "yes" ? '<span class="badge sale">SALE</span>' : "";
+          const sub = [r.motor_dim, r.product_id ? "#" + r.product_id : ""]
+            .filter(Boolean)
+            .join(" · ");
+          return `<td class="title-cell">${escapeHTML(r.title)}${sale}${sub ? `<span class="sub">${escapeHTML(sub)}</span>` : ""}</td>`;
+        }
+        if (c.key === "price_ils")
+          return `<td class="num price-cell">${r.on_sale === "yes" && r.original_price_ils ? `<span class="was">${fmt(r.original_price_ils)}</span>` : ""}${r.price_ils != null ? fmt(r.price_ils) : "—"}</td>`;
+        const v = r[c.key];
+        return `<td class="${cls}">${v == null || v === "" ? '<span style="color:var(--muted)">—</span>' : escapeHTML(String(v))}</td>`;
+      }
+      function renderDetails(r) {
+        const el = document.getElementById("details");
+        if (!r) {
+          el.innerHTML = '<div class="empty-detail">No matching motors.</div>';
+          return;
+        }
+        el.innerHTML = `<div class="product-card">
+          ${r.full_image_url || r.image_url ? `<img src="${escapeAttr(r.full_image_url || r.image_url)}" alt="">` : ""}
+          <div class="body"><h2>${escapeHTML(r.title)}</h2><div class="subline">${escapeHTML(r.catalog_number || "")}${r.product_id ? " · #" + r.product_id : ""}</div>
+          <div>${r.on_sale === "yes" ? '<span class="badge sale">SALE</span>' : ""}${r.has_encoder === "yes" ? '<span class="badge enc">ENCODER</span>' : ""} <span class="stock ${r.stock || "unknown"}">${(r.stock || "unknown").replace("_", " ")}</span></div>
+          <div class="kv">
+            ${kv("Category", r.category)}${kv("Motor dim", r.motor_dim)}${kv("RPM", r.rpm)}${kv("Gear", r.gear_ratio)}${kv("Torque", r.torque_kg_cm != null ? r.torque_kg_cm + " kg-cm" : r.torque_raw)}${kv("Torque", r.torque_n_cm != null ? r.torque_n_cm.toFixed(1) + " N·cm" : null)}${kv("Voltage", r.voltage_v != null ? r.voltage_v + " V" : null)}${kv("Diameter", r.diameter_mm != null ? r.diameter_mm + " mm" : null)}${kv("Shaft shape", r.shaft_shape)}${kv("Shaft Ø", r.shaft_diameter_mm != null ? r.shaft_diameter_mm + " mm" : null)}${kv("Shaft length", r.shaft_length_mm != null ? r.shaft_length_mm + " mm" : null)}${kv("Weight", r.weight_g != null ? r.weight_g + " g" : r.weight || r["spec_he__משקל"])}${kv("Price", r.price_ils != null ? fmt(r.price_ils) + " ₪" : null)}${kv("Original", r.original_price_ils != null ? fmt(r.original_price_ils) + " ₪" : null)}
+          </div>
+          ${r.description ? `<div class="description">${escapeHTML(r.description)}</div>` : ""}
+          <div class="actions">${r.product_url ? `<a href="${escapeAttr(r.product_url)}" target="_blank">OPEN PRODUCT</a>` : ""}<button onclick="copyProduct()">COPY INFO</button></div>
+          </div></div>`;
+      }
+      function kv(k, v) {
+        return `<div><span class="k">${escapeHTML(k)}</span><span class="v">${v == null || v === "" ? "—" : escapeHTML(String(v))}</span></div>`;
+      }
+      function firstValue(row, keys) {
+        for (const k of keys) {
+          if (row[k] != null && String(row[k]).trim() !== "") return row[k];
+        }
+        return "";
+      }
+      function parseTorqueKgCm(value) {
+        if (value == null || value === "") return null;
+        if (typeof value === "number") return isNaN(value) ? null : value;
+        const text = String(value).replace(/,/g, ".").trim();
+        const m = text.match(/[-+]?\d*\.?\d+/);
+        if (!m) return null;
+        const n = parseFloat(m[0]);
+        if (isNaN(n)) return null;
+        // Default assumption for 4Project field "כח סיבוב: 1.2kg-cm" is kg-cm.
+        if (/n\s*[-·]?\s*cm|ניוטון/i.test(text)) return n / 9.80665;
+        if (/n\s*[-·]?\s*m/i.test(text)) return (n * 100) / 9.80665;
+        return n;
+      }
+      function highlightSelection() {
+        document
+          .querySelectorAll("tbody tr")
+          .forEach((tr) => tr.classList.remove("selected"));
+        const i = filtered.findIndex((r) => r.product_id === selectedProductId);
+        const tr = document.querySelector(`tbody tr[data-idx="${i}"]`);
+        if (tr) tr.classList.add("selected");
+      }
+      function copyProduct() {
+        const r = allRows.find((x) => x.product_id === selectedProductId);
+        if (!r) return;
+        const text = [
+          r.title,
+          r.catalog_number,
+          `RPM: ${r.rpm}`,
+          `Gear: ${r.gear_ratio}`,
+          `Torque: ${r.torque_kg_cm ?? "—"} kg-cm`,
+          `Voltage: ${r.voltage_v}V`,
+          `Weight: ${r.weight_g}g`,
+          `Price: ${r.price_ils} ₪`,
+          r.product_url,
+        ]
+          .filter(Boolean)
+          .join("");
+        navigator.clipboard?.writeText(text);
+      }
+      function fmt(x) {
+        return Number(x).toLocaleString(undefined, {
+          maximumFractionDigits: 2,
+        });
+      }
+      function escapeHTML(s) {
+        return String(s).replace(
+          /[&<>"']/g,
+          (m) =>
+            ({
+              "&": "&amp;",
+              "<": "&lt;",
+              ">": "&gt;",
+              '"': "&quot;",
+              "'": "&#39;",
+            })[m],
+        );
+      }
+      function escapeAttr(s) {
+        return escapeHTML(s).replace(/`/g, "&#96;");
+      }
+      function naturalSort(a, b) {
+        const an = parseFloat(a),
+          bn = parseFloat(b);
+        if (!isNaN(an) && !isNaN(bn)) return an - bn;
+        return String(a).localeCompare(String(b), undefined, { numeric: true });
+      }
+
+      function loadDefaultCSVOnBoot() {
+        Promise.all([window.__plotlyReady, window.__papaReady])
+          .then(() => {
+            if (!window.Papa) throw new Error("PapaParse unavailable");
+            if (
+              typeof window.DEFAULT_CSV_TEXT === "string" &&
+              window.DEFAULT_CSV_TEXT.trim()
+            ) {
+              Papa.parse(window.DEFAULT_CSV_TEXT, {
+                header: true,
+                skipEmptyLines: true,
+                complete: (res) =>
+                  setRows(
+                    res.data,
+                    window.DEFAULT_CSV_NAME || "bundled default CSV",
+                  ),
+                error: (err) => {
+                  document.getElementById("meta").innerHTML =
+                    '<strong style="color:#DC2626">default CSV parse error</strong> · upload CSV manually';
+                  console.error(err);
+                },
+              });
+            } else {
+              document.getElementById("meta").innerHTML =
+                "no bundled data file found · upload CSV to begin";
+              document.querySelector("#drop h2").textContent = "DROP CSV HERE";
+            }
+          })
+          .catch((err) => {
+            document.getElementById("meta").innerHTML =
+              '<strong style="color:#DC2626">could not load required libraries</strong> · check CDN access, then upload CSV manually';
+            console.error(err);
+          });
+      }
+
+      loadDefaultCSVOnBoot();
+    </script>
+  </body>
+</html>
