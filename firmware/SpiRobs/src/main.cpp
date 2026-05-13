@@ -1,137 +1,49 @@
 #include <Arduino.h>
 #include <ax12.h>
 
-#define MOTOR_F1 2
-#define MOTOR_F2 3
+const uint8_t MOTOR_ID = 3;
+const uint8_t REG_CW_ANGLE_LIMIT     = 6;
+const uint8_t REG_CCW_ANGLE_LIMIT    = 8;
+const uint8_t REG_TORQUE_ENABLE      = 24;
+const uint8_t REG_TORQUE_CTRL_ENABLE = 70;
+const uint8_t REG_GOAL_TORQUE        = 71;
 
-// ---- tuning ----
-const int MAX_FORCE = 250;     // keep low at first
-const int SPEED     = 120;     // wheel-mode speed
-const int STEP_MS   = 30;
-
-// phase durations
-const int PACKING_MS  = 3000;
-const int REACHING_MS = 3000;
-const int WRAPPING_MS = 3000;
-const int GRASPING_MS = 3000;
-
-// ----------------
-
-void setWheelMode(int id) {
-  ax12SetRegister(id, 24, 0);       // torque off
-  delay(20);
-
-  ax12SetRegister2(id, 6, 0);       // CW angle limit = 0
-  delay(20);
-  ax12SetRegister2(id, 8, 0);       // CCW angle limit = 0
-  delay(20);
-
-  ax12SetRegister(id, 24, 1);       // torque on
-  delay(20);
-}
-
-void setForce(int id, int force) {
-  force = constrain(force, 0, 1023);
-
-  if (force == 0) {
-    ax12SetRegister(id, 24, 0);     // zero force = limp
-  } else {
-    ax12SetRegister(id, 24, 1);
-    ax12SetRegister2(id, 34, force); // Torque Limit
-  }
-}
-
-void setMotorPull(int id, int force, bool reverse = false) {
-  setForce(id, force);
-
-  if (force == 0) {
-    ax12SetRegister2(id, 32, 0);     // stop
-    return;
-  }
-
-  int speedValue = reverse ? (1024 + SPEED) : SPEED;
-  ax12SetRegister2(id, 32, speedValue);
-}
-
-void rampForces(int f1Start, int f1End, int f2Start, int f2End, int durationMs) {
-  int steps = durationMs / STEP_MS;
-
-  for (int i = 0; i <= steps; i++) {
-    float t = (float)i / steps;
-
-    int f1 = f1Start + (f1End - f1Start) * t;
-    int f2 = f2Start + (f2End - f2Start) * t;
-
-    setMotorPull(MOTOR_F1, f1);
-    setMotorPull(MOTOR_F2, f2);
-
-    delay(STEP_MS);
-  }
-}
-
-void holdForces(int f1, int f2, int durationMs) {
-  int steps = durationMs / STEP_MS;
-
-  for (int i = 0; i < steps; i++) {
-    setMotorPull(MOTOR_F1, f1);
-    setMotorPull(MOTOR_F2, f2);
-    delay(STEP_MS);
-  }
-}
-
-void stopMotors() {
-  ax12SetRegister2(MOTOR_F1, 32, 0);
-  ax12SetRegister2(MOTOR_F2, 32, 0);
-
-  setForce(MOTOR_F1, 0);
-  setForce(MOTOR_F2, 0);
+void writeAndCheck(uint16_t cmd) {
+  ax12SetRegister2(MOTOR_ID, REG_GOAL_TORQUE, cmd);
+  delay(50);
+  uint16_t readback = ax12GetRegister(MOTOR_ID, REG_GOAL_TORQUE, 2);
+  Serial.print(F("Wrote: "));
+  Serial.print(cmd);
+  Serial.print(F("  Read back: "));
+  Serial.println(readback);
 }
 
 void setup() {
+  Serial.begin(115200);
   delay(2000);
 
-  setWheelMode(MOTOR_F1);
-  setWheelMode(MOTOR_F2);
+  ax12SetRegister(MOTOR_ID, REG_TORQUE_ENABLE, 0);
+  delay(20);
+  ax12SetRegister2(MOTOR_ID, REG_CW_ANGLE_LIMIT, 0);
+  delay(20);
+  ax12SetRegister2(MOTOR_ID, REG_CCW_ANGLE_LIMIT, 0);
+  delay(20);
+  ax12SetRegister(MOTOR_ID, REG_TORQUE_CTRL_ENABLE, 1);
+  delay(20);
 
-  stopMotors();
+  uint8_t tcEnable = ax12GetRegister(MOTOR_ID, REG_TORQUE_CTRL_ENABLE, 1);
+  Serial.print(F("Torque Control Enable: "));
+  Serial.println(tcEnable);
+
+  writeAndCheck(0);
   delay(1000);
+  writeAndCheck(50);
+  delay(8000);
+  writeAndCheck(100);
+  delay(2000);
+  writeAndCheck(200);
+  delay(2000);
+  writeAndCheck(0);
 }
 
-void loop() {
-  // Packing:
-  // F1 ramps up, F2 stays 0
-  rampForces(
-    0, MAX_FORCE * 0.45,
-    0, 0,
-    PACKING_MS
-  );
-
-  // Reaching:
-  // F1 holds, F2 ramps up higher
-  rampForces(
-    MAX_FORCE * 0.45, MAX_FORCE * 0.45,
-    0, MAX_FORCE * 0.75,
-    REACHING_MS
-  );
-
-  // Wrapping:
-  // F1 ramps down to 0, F2 holds
-  rampForces(
-    MAX_FORCE * 0.45, 0,
-    MAX_FORCE * 0.75, MAX_FORCE * 0.75,
-    WRAPPING_MS
-  );
-
-  // Grasping:
-  // F1 stays 0, F2 ramps slightly higher
-  rampForces(
-    0, 0,
-    MAX_FORCE * 0.75, MAX_FORCE,
-    GRASPING_MS
-  );
-
-  holdForces(0, MAX_FORCE, 3000);
-
-  stopMotors();
-  delay(3000);
-}
+void loop() {}
