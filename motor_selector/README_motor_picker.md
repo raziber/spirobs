@@ -1,8 +1,9 @@
-Motor Picker local bundle
+# Motor Picker local bundle
 
 Open motor_picker.html directly in your browser.
 
-Files:
+## Files:
+
 - motor_picker.html: the webpage/app.
 - default_motors_data.js: bundled default CSV data loaded automatically at boot.
 - 4project_dc_motors_with_specs_and_torque.csv: the original CSV, kept separately for editing/replacing.
