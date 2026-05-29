@@ -1,0 +1,83 @@
+"""Single point of truth for all simulation parameters.
+
+Edit values here to match your physical robot. All units SI:
+  - lengths: meters
+  - masses: kg
+  - inertias: kg * m^2
+  - stiffness: N * m / rad
+  - tension: N
+  - angles: radians (unless suffix `_DEG`)
+  - time: seconds
+
+Per-link parameters are arrays of length N_LINKS. The defaults use a geometric
+gamma-scaling shorthand (each link is gamma * the previous one in size); replace
+any line with an explicit np.array([...]) of measured values once you have them.
+"""
+
+import numpy as np
+import jax.numpy as jnp
+
+
+# ===== chain geometry =====
+N_LINKS = 25
+GAMMA = 0.91398                                       # used only for defaults below
+_g = np.array([GAMMA**i for i in range(N_LINKS)])    # (n,) scaling per link
+
+LINK_LENGTHS       = 0.04295  * _g                    # meters
+LINK_MASSES        = 0.030 * _g**3                    # kg (volume ~ gamma^3)
+LINK_COM_OFFSETS   = LINK_LENGTHS / 2                 # m along link from proximal joint
+LINK_INERTIAS      = LINK_MASSES * LINK_LENGTHS**2 / 12   # slender-rod approx
+SPRING_STIFFNESS   = 0.20  * _g**3                    # N*m/rad per joint
+# Cable spacing: left/right cables sit symmetrically at ±e from the link axis,
+# so the full cable-to-cable distance is 2*e. Set the end values and linearly
+# interpolate; override CABLE_ECCENTRICITY directly if you have per-link data.
+CABLE_DISTANCE_PROXIMAL = 0.06396                     # m, between the two cables on link 0
+CABLE_DISTANCE_DISTAL   = 0.00459                     # m, between the two cables on link N-1
+CABLE_ECCENTRICITY = 0.5 * np.linspace(
+    CABLE_DISTANCE_PROXIMAL, CABLE_DISTANCE_DISTAL, N_LINKS
+)
+
+
+# ===== joint limits and damping =====
+JOINT_ANGLE_LIMIT_DEG = 30.0                          # symmetric ± in degrees
+DAMPING_ALPHA = 0.05                                  # Rayleigh: D = alpha * K
+LIMIT_PENALTY_RATIO = 30.0                            # k_stop = ratio * max(k_spring)
+LIMIT_SMOOTHING_RAD = 1e-2                            # smooth the max(.,0) kink
+
+
+# ===== cable routing =====
+# Motor exit point sits this far behind the base so segment-0 has non-zero length
+# at theta = 0 (otherwise the cable-length gradient is singular at the rest pose).
+MOTOR_OFFSET = 0.03                                   # meters
+
+
+# ===== simulation horizon and output =====
+T_END = 8.0                                           # seconds of simulated time
+N_FRAMES = 300                                        # animation / save_at frames
+
+
+# ===== solver settings =====
+RTOL = 1e-3
+ATOL = 1e-6
+MAX_STEPS = 2_000_000
+
+
+# ===== tension schedules =====
+# Functions of time t (seconds). Must be jnp-compatible (use jnp.where, not if).
+# T_L, T_R >= 0 (cables can only pull). Add as many phases as you like.
+
+def tension_left(t):
+    """Ramp to 3 N over 1 s, hold until 3.5 s, release linearly by 4.0 s."""
+    return jnp.where(
+        t < 1.0, 3.0 * t,
+        jnp.where(t < 3.5, 3.0, jnp.maximum(0.0, 3.0 - 6.0 * (t - 3.5))),
+    )
+
+
+def tension_right(t):
+    """Antagonistic half-sine pulse between 5 s and 7 s."""
+    return jnp.where(
+        (t > 5.0) & (t < 7.0),
+        2.5 * jnp.sin(jnp.pi * (t - 5.0) / 2.0),
+        0.0,
+    )
