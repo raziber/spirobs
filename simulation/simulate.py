@@ -10,10 +10,13 @@ means the script crashed, not that it's working.
 
 from __future__ import annotations
 
+import os
 import sys
 import time
 
 import numpy as np
+
+SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 
 
 def log(msg: str) -> None:
@@ -36,43 +39,41 @@ from model import (
     chain_polyline,
     cable_polyline,
     make_rhs,
+    make_rhs_jax,
 )
+import config
+
+# Re-export the user-edited tension schedules so the rest of the script keeps
+# referring to them under stable names.
+tension_schedule_left = config.tension_left
+tension_schedule_right = config.tension_right
 
 
-def default_params(n: int = 5, gamma: float = 0.85) -> RobotParams:
-    L0 = 0.10                                    # 10 cm proximal link
-    L = jnp.array([L0 * gamma**i for i in range(n)])
-
-    m0 = 0.030
-    m = jnp.array([m0 * gamma**(3 * i) for i in range(n)])
-    r = L / 2.0
-    Iz = m * L**2 / 12.0
-
-    k0 = 0.20
-    k_spring = jnp.array([k0 * gamma**(3 * i) for i in range(n)])
+def params_from_config() -> RobotParams:
+    n = config.N_LINKS
+    L = jnp.asarray(config.LINK_LENGTHS)
+    m = jnp.asarray(config.LINK_MASSES)
+    r = jnp.asarray(config.LINK_COM_OFFSETS)
+    Iz = jnp.asarray(config.LINK_INERTIAS)
+    k_spring = jnp.asarray(config.SPRING_STIFFNESS)
+    e = jnp.asarray(config.CABLE_ECCENTRICITY)
 
     theta_rest = jnp.zeros(n)
-    theta_lim = jnp.deg2rad(30.0)
+    theta_lim = jnp.deg2rad(config.JOINT_ANGLE_LIMIT_DEG)
     theta_max = jnp.full((n,), theta_lim)
     theta_min = -theta_max
-
-    e0 = 0.008
-    e = jnp.array([e0 * gamma**i for i in range(n)])
 
     # Routing: (link_idx, s, e) per row.
     #   row 0      : world frame, motor exit behind the base.
     #   rows 1..n  : guide at the proximal end (s=0) of each link 0..n-1.
     #   row n+1    : anchor at the distal end (s=L[-1]) of the tip link n-1.
-    # This puts a guide at every knuckle so the cable visibly bends at each
-    # joint, instead of skipping the last hinge.
-    motor_offset = 0.03
     link_idx_col = jnp.concatenate([
-        jnp.array([-1.0]),                       # world
-        jnp.arange(n, dtype=jnp.float32),        # guides on link 0..n-1
-        jnp.array([float(n - 1)]),               # anchor on link n-1
+        jnp.array([-1.0]),
+        jnp.arange(n, dtype=jnp.float32),
+        jnp.array([float(n - 1)]),
     ])
     s_col = jnp.concatenate([
-        jnp.array([-motor_offset]),
+        jnp.array([-config.MOTOR_OFFSET]),
         jnp.zeros(n),
         jnp.array([L[-1]]),
     ])
@@ -87,37 +88,79 @@ def default_params(n: int = 5, gamma: float = 0.85) -> RobotParams:
         k_spring=k_spring,
         theta_rest=theta_rest,
         theta_min=theta_min, theta_max=theta_max,
-        damping_alpha=0.05,
-        # k_stop only needs to be a few × the joint stiffness to enforce
-        # limits without blowing the integrator's stiffness budget.
-        k_stop=30.0 * float(jnp.max(k_spring)),
+        damping_alpha=config.DAMPING_ALPHA,
+        k_stop=config.LIMIT_PENALTY_RATIO * float(jnp.max(k_spring)),
         routing_left=routing_left,
         routing_right=routing_right,
     )
 
 
-def tension_schedule_left(t):
-    return jnp.where(
-        t < 1.0, 3.0 * t,
-        jnp.where(t < 3.5, 3.0, jnp.maximum(0.0, 3.0 - 6.0 * (t - 3.5))),
-    )
-
-
-def tension_schedule_right(t):
-    return jnp.where(
-        (t > 5.0) & (t < 7.0),
-        2.5 * jnp.sin(jnp.pi * (t - 5.0) / 2.0),
-        0.0,
-    )
-
-
-def run(
+def run_diffrax(
     params: RobotParams,
-    t_end: float = 8.0,
-    n_frames: int = 300,
+    t_end: float = config.T_END,
+    n_frames: int = config.N_FRAMES,
+    rtol: float = config.RTOL,
+    atol: float = config.ATOL,
+    max_steps: int = config.MAX_STEPS,
+):
+    """Diffrax integration: the whole ODE loop runs inside one jit'd kernel,
+    so there's no Python ↔ JAX overhead per step."""
+    import diffrax
+    import equinox as eqx
+    from types import SimpleNamespace
+
+    log("building rhs (pure JAX) and compiling diffrax solve...")
+    rhs_fn = make_rhs_jax(
+        params, tension_schedule_left, tension_schedule_right,
+        limit_smoothing=config.LIMIT_SMOOTHING_RAD,
+    )
+    term = diffrax.ODETerm(rhs_fn)
+    # Tsit5 is explicit 4(5) RK. With the joint-limit smoothing, the dynamics
+    # are now C^infinity, and Tsit5 typically wins over implicit methods for
+    # this kind of mildly stiff smooth problem because there's no per-step
+    # Newton solve.
+    solver = diffrax.Tsit5()
+    controller = diffrax.PIDController(rtol=rtol, atol=atol)
+    ts = jnp.linspace(0.0, t_end, n_frames)
+    saveat = diffrax.SaveAt(ts=ts)
+    y0 = jnp.zeros(2 * params.n)
+
+    @eqx.filter_jit
+    def integrate(y0_):
+        return diffrax.diffeqsolve(
+            term, solver,
+            t0=0.0, t1=t_end, dt0=1e-4, y0=y0_,
+            saveat=saveat,
+            stepsize_controller=controller,
+            max_steps=max_steps,
+        )
+
+    log("first call: tracing + compiling (this is the only slow step)...")
+    t0 = time.time()
+    sol_dx = integrate(y0)
+    sol_dx.ys.block_until_ready()                  # force completion before timing
+    log(f"  trace + compile + integrate in {time.time() - t0:.2f} s")
+    log(f"  diffrax result: {sol_dx.result}  steps_taken={int(sol_dx.stats['num_steps'])}")
+
+    # Pack into a scipy-OdeResult-like namespace so the rest of the script
+    # doesn't care which solver produced it.
+    return SimpleNamespace(
+        t=np.asarray(sol_dx.ts),
+        y=np.asarray(sol_dx.ys).T,
+        success=True,
+        message=str(sol_dx.result),
+        nfev=int(sol_dx.stats['num_steps']),
+        njev=int(sol_dx.stats.get('num_jacobian_evaluations', 0)),
+    )
+
+
+def run_scipy(
+    params: RobotParams,
+    t_end: float = config.T_END,
+    n_frames: int = config.N_FRAMES,
     method: str = 'Radau',
-    rtol: float = 1e-3,
-    atol: float = 1e-6,
+    rtol: float = config.RTOL,
+    atol: float = config.ATOL,
 ):
     log("building RHS + Jacobian (lazy; first call compiles)...")
     rhs_raw, jac_raw = make_rhs(params, tension_schedule_left, tension_schedule_right)
@@ -225,9 +268,10 @@ def save_snapshots(params: RobotParams, sol, prefix: str = 'snapshot') -> None:
         fig, set_frame = _build_figure(params, sol)
         set_frame(i)
         fname = f'{prefix}_t{sol.t[i]:.2f}.png'.replace('.', '_', 1)
-        fig.savefig(fname, dpi=120, bbox_inches='tight')
+        path = os.path.join(SCRIPT_DIR, fname)
+        fig.savefig(path, dpi=120, bbox_inches='tight')
         plt.close(fig)
-        log(f"  saved {fname}")
+        log(f"  saved {path}")
 
 
 def show_or_save(params: RobotParams, sol, save_mp4: bool = False) -> None:
@@ -244,13 +288,13 @@ def show_or_save(params: RobotParams, sol, save_mp4: bool = False) -> None:
         anim = animation.FuncAnimation(
             fig, set_frame, frames=len(sol.t), interval=30, blit=False, repeat=False,
         )
-        out = 'simulation.mp4'
+        out = os.path.join(SCRIPT_DIR, 'simulation.mp4')
         try:
             anim.save(out, fps=30, dpi=120)
             log(f"  saved {out}")
         except Exception as exc:                       # ffmpeg missing, etc.
             log(f"  mp4 save failed ({exc}); falling back to GIF")
-            out = 'simulation.gif'
+            out = os.path.join(SCRIPT_DIR, 'simulation.gif')
             anim.save(out, fps=30, writer='pillow')
             log(f"  saved {out}")
         plt.close(fig)
@@ -268,16 +312,21 @@ def show_or_save(params: RobotParams, sol, save_mp4: bool = False) -> None:
 if __name__ == '__main__':
     save_mp4 = '--save' in sys.argv
     fast = '--fast' in sys.argv         # very loose tolerances for quick iteration
+    use_scipy = '--scipy' in sys.argv   # opt out of diffrax, fall back to solve_ivp
     method = 'LSODA' if '--lsoda' in sys.argv else 'Radau'
 
     log("=== tendon-driven chain simulation ===")
-    params = default_params()
-    log(f"  n={params.n}, total length={float(jnp.sum(params.L)):.3f} m, "
-        f"k_spring={np.asarray(params.k_spring)}")
+    params = params_from_config()
+    log(f"  n={params.n}, total length={float(jnp.sum(params.L)):.3f} m")
+    log(f"  link L  = {np.asarray(params.L)}")
+    log(f"  link m  = {np.asarray(params.m)}")
+    log(f"  k_spring = {np.asarray(params.k_spring)}")
+    log(f"  e_cable  = {np.asarray(config.CABLE_ECCENTRICITY)}")
 
-    kwargs = dict(method=method)
-    if fast:
-        kwargs.update(rtol=1e-2, atol=1e-4)
-    sol = run(params, **kwargs)
+    tol_kwargs = dict(rtol=1e-2, atol=1e-4) if fast else {}
+    if use_scipy:
+        sol = run_scipy(params, method=method, **tol_kwargs)
+    else:
+        sol = run_diffrax(params, **tol_kwargs)
     show_or_save(params, sol, save_mp4=save_mp4)
     log("done.")

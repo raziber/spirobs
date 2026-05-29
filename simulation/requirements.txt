@@ -1,5 +1,6 @@
 jax
 jaxlib
+diffrax
 numpy
 scipy
 matplotlib

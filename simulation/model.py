@@ -180,3 +180,53 @@ def make_rhs(
         return np.asarray(jac_jit(float(t), jnp.asarray(y)))
 
     return rhs_np, jac_np
+
+
+def make_rhs_jax(
+    params: RobotParams,
+    tension_left: Callable[[float], float],
+    tension_right: Callable[[float], float],
+    limit_smoothing: float = 1e-2,
+):
+    """Pure-JAX rhs(t, y, args) for diffrax. No numpy round-tripping.
+
+    `limit_smoothing` (radians) replaces the non-smooth max(.,0) joint-limit
+    penalty with a C^infinity approximation 0.5*(x + sqrt(x^2 + delta^2)).
+    Without it, the implicit ODE solver's Newton iterations bog down on the
+    derivative discontinuity at the limits.
+    """
+    n = params.n
+    grad_L_left = jax.grad(lambda th: cable_length(th, params.routing_left, params))
+    grad_L_right = jax.grad(lambda th: cable_length(th, params.routing_right, params))
+
+    delta = limit_smoothing
+
+    def smooth_max(x):
+        return 0.5 * (x + jnp.sqrt(x * x + delta * delta))
+
+    def rhs(t, y, args):
+        theta, thetadot = y[:n], y[n:]
+        T_L = tension_left(t)
+        T_R = tension_right(t)
+
+        M = mass_matrix(theta, params)
+        h = coriolis_bias(theta, thetadot, params)
+
+        # Smooth one-sided penalties: ~0 well below limit, linear well past it,
+        # with a width-delta quadratic blend through the corner.
+        over = smooth_max(theta - params.theta_max)
+        under = -smooth_max(-(theta - params.theta_min))
+        tau_limit = -params.k_stop * (over + under)
+
+        tau = (
+            -params.k_spring * (theta - params.theta_rest)
+            - params.damping_alpha * params.k_spring * thetadot
+            + tau_limit
+            - T_L * grad_L_left(theta)
+            - T_R * grad_L_right(theta)
+            - h
+        )
+        thetaddot = jnp.linalg.solve(M, tau)
+        return jnp.concatenate([thetadot, thetaddot])
+
+    return rhs
