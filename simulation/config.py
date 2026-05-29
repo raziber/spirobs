@@ -30,12 +30,18 @@ LINK_INERTIAS      = LINK_MASSES * LINK_LENGTHS**2 / 12   # slender-rod approx
 SPRING_STIFFNESS   = 0.20  * _g**3                    # N*m/rad per joint
 # Cable spacing: left/right cables sit symmetrically at ±e from the link axis,
 # so the full cable-to-cable distance is 2*e. Set the end values and linearly
-# interpolate; override CABLE_ECCENTRICITY directly if you have per-link data.
-CABLE_DISTANCE_PROXIMAL = 0.06396                     # m, between the two cables on link 0
-CABLE_DISTANCE_DISTAL   = 0.00459                     # m, between the two cables on link N-1
-CABLE_ECCENTRICITY = 0.5 * np.linspace(
-    CABLE_DISTANCE_PROXIMAL, CABLE_DISTANCE_DISTAL, N_LINKS
+# interpolate along the chain's arc length (not link index, which would
+# front-load the taper when link lengths shrink geometrically). Override
+# CABLE_ECCENTRICITY directly if you have per-link data.
+CABLE_DISTANCE_PROXIMAL = 0.06396                     # m, at the base guide (link 0, s=0)
+CABLE_DISTANCE_DISTAL   = 0.00459                     # m, at the tip anchor (link N-1, s=L[-1])
+_guide_s = np.concatenate([[0.0], np.cumsum(LINK_LENGTHS)[:-1]])  # arc length at each link's proximal guide
+_total_s = float(np.sum(LINK_LENGTHS))                            # arc length to the tip anchor
+CABLE_ECCENTRICITY = 0.5 * (
+    CABLE_DISTANCE_PROXIMAL
+    + (CABLE_DISTANCE_DISTAL - CABLE_DISTANCE_PROXIMAL) * (_guide_s / _total_s)
 )
+CABLE_ECCENTRICITY_TIP = 0.5 * CABLE_DISTANCE_DISTAL              # m, at the tip anchor (s=s_total)
 
 
 # ===== joint limits and damping =====

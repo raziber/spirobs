@@ -78,7 +78,8 @@ def params_from_config() -> RobotParams:
         jnp.zeros(n),
         jnp.array([L[-1]]),
     ])
-    e_left_col = jnp.concatenate([jnp.array([e[0]]), e, jnp.array([e[-1]])])
+    e_tip = float(config.CABLE_ECCENTRICITY_TIP)
+    e_left_col = jnp.concatenate([jnp.array([e[0]]), e, jnp.array([e_tip])])
     e_right_col = -e_left_col
     routing_left = jnp.stack([link_idx_col, s_col, e_left_col], axis=1)
     routing_right = jnp.stack([link_idx_col, s_col, e_right_col], axis=1)
