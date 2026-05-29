@@ -1,5 +1,64 @@
 # Simulation
 
-MuJoCo models and Python scripts for grasping simulation.
+Planar dynamic simulation of a tendon-driven serial chain with torsional joint
+springs and hard joint limits. Two cables (left + right) route through every
+link and anchor at the tip; the joints have leaf-spring restoring torques and
+mild Rayleigh damping.
 
-This directory will contain physics simulation environments, robot model XML files, and Python scripts for running and evaluating grasping experiments with SpiRob designs.
+## Files
+
+- `model.py` — kinematics, mass matrix, Coriolis, cable geometry, RHS factory.
+  All pure functions, JAX-traceable; cable torques and Coriolis come from
+  autodiff so changing routing or geometry doesn't require re-deriving anything.
+- `simulate.py` — default 5-link parameter set, tension schedule, integration
+  via `scipy.integrate.solve_ivp` (`method='Radau'`), and matplotlib animation.
+- `requirements.txt` — `jax`, `numpy`, `scipy`, `matplotlib`.
+
+## Conventions
+
+- Planar 2D. Base fixed at the origin with zero orientation.
+- `n` moving links indexed `0..n-1`. Generalized coordinates are relative joint
+  angles `theta_i`; rest pose is `theta = 0` (straight chain along +x).
+- Cable routing is `(n+1, 2)`: row 0 in the world frame; row `i` in link `i-1`'s
+  frame, as `(s_along, e_perp)`. Last row is the anchor.
+- Geometric scaling is controlled by `gamma`: link length, width, and leaf
+  thickness all multiply by `gamma` per link, so mass scales as `gamma^3` and
+  joint stiffness `k_i = E b_i h_i^3 / (12 L_{s,i})` also scales as `gamma^3`.
+
+## Equations of motion
+
+`M(theta) thetaddot + h(theta, thetadot) + K (theta - theta_rest) + D thetadot
++ tau_limit(theta) = -T_L grad L_L(theta) - T_R grad L_R(theta)`
+
+`h` is the Coriolis/centrifugal bias from the Lagrangian (computed via
+`jax.jacfwd` on the mass matrix). Cable torques fall out of virtual work by
+autodiff of the cable length. Hard stops are a quadratic penalty with
+`k_stop ~ 200 * max(k_spring)`.
+
+## Running
+
+```
+pip install -r requirements.txt
+python simulate.py
+```
+
+First run is slow because JAX has to JIT the RHS and its Jacobian; subsequent
+trajectories with the same `n` are fast.
+
+## Build-up checks (do these before trusting the full sim)
+
+1. Set tensions to zero, release from a non-zero pose, confirm decay to
+   `theta = 0` with natural frequencies near `sqrt(k_i / Iz_i)`.
+2. Push into a joint limit with initial velocity; verify clean bounce-back, no
+   blow-up. If it rings, raise `damping_alpha` or lower `k_stop`.
+3. Hold `T_L` constant and confirm the steady-state pose satisfies
+   `K theta = -T_L grad L_L(theta)` (solved separately with `scipy.optimize.fsolve`).
+4. Apply equal `T_L = T_R`; the chain should stay symmetric at `theta = 0`.
+
+## Known limitations / next steps
+
+- No cable friction (capstan effect) at routing points.
+- Cable tension is the input; slack handling is unnecessary because `T >= 0` is
+  assumed by the caller.
+- No gravity, no environment contact.
+- Slender-rod inertia approximation per link; refine if needed.

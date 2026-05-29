@@ -1,0 +1,283 @@
+"""Run a default 5-link, two-cable simulation and animate it.
+
+Build-up order recommended in the model: (1) FK + springs only, (2) add limits,
+(3) add cables. This script exercises the full stack.
+
+The first run pays a noticeable JAX JIT-compile cost (tens of seconds).
+Progress is logged at every phase with explicit flushes so a silent terminal
+means the script crashed, not that it's working.
+"""
+
+from __future__ import annotations
+
+import sys
+import time
+
+import numpy as np
+
+
+def log(msg: str) -> None:
+    print(f"[{time.strftime('%H:%M:%S')}] {msg}", flush=True)
+
+
+log("importing jax / matplotlib (this can take ~10 s on first import)...")
+t0 = time.time()
+import jax
+import jax.numpy as jnp
+import matplotlib
+import matplotlib.pyplot as plt
+import matplotlib.animation as animation
+from scipy.integrate import solve_ivp
+log(f"  imports done in {time.time() - t0:.1f} s. "
+    f"jax={jax.__version__}, matplotlib backend={matplotlib.get_backend()}")
+
+from model import (
+    RobotParams,
+    chain_polyline,
+    cable_polyline,
+    make_rhs,
+)
+
+
+def default_params(n: int = 5, gamma: float = 0.85) -> RobotParams:
+    L0 = 0.10                                    # 10 cm proximal link
+    L = jnp.array([L0 * gamma**i for i in range(n)])
+
+    m0 = 0.030
+    m = jnp.array([m0 * gamma**(3 * i) for i in range(n)])
+    r = L / 2.0
+    Iz = m * L**2 / 12.0
+
+    k0 = 0.20
+    k_spring = jnp.array([k0 * gamma**(3 * i) for i in range(n)])
+
+    theta_rest = jnp.zeros(n)
+    theta_lim = jnp.deg2rad(30.0)
+    theta_max = jnp.full((n,), theta_lim)
+    theta_min = -theta_max
+
+    e0 = 0.008
+    e = jnp.array([e0 * gamma**i for i in range(n)])
+
+    # Routing: (link_idx, s, e) per row.
+    #   row 0      : world frame, motor exit behind the base.
+    #   rows 1..n  : guide at the proximal end (s=0) of each link 0..n-1.
+    #   row n+1    : anchor at the distal end (s=L[-1]) of the tip link n-1.
+    # This puts a guide at every knuckle so the cable visibly bends at each
+    # joint, instead of skipping the last hinge.
+    motor_offset = 0.03
+    link_idx_col = jnp.concatenate([
+        jnp.array([-1.0]),                       # world
+        jnp.arange(n, dtype=jnp.float32),        # guides on link 0..n-1
+        jnp.array([float(n - 1)]),               # anchor on link n-1
+    ])
+    s_col = jnp.concatenate([
+        jnp.array([-motor_offset]),
+        jnp.zeros(n),
+        jnp.array([L[-1]]),
+    ])
+    e_left_col = jnp.concatenate([jnp.array([e[0]]), e, jnp.array([e[-1]])])
+    e_right_col = -e_left_col
+    routing_left = jnp.stack([link_idx_col, s_col, e_left_col], axis=1)
+    routing_right = jnp.stack([link_idx_col, s_col, e_right_col], axis=1)
+
+    return RobotParams(
+        n=n,
+        L=L, m=m, r=r, Iz=Iz,
+        k_spring=k_spring,
+        theta_rest=theta_rest,
+        theta_min=theta_min, theta_max=theta_max,
+        damping_alpha=0.05,
+        # k_stop only needs to be a few × the joint stiffness to enforce
+        # limits without blowing the integrator's stiffness budget.
+        k_stop=30.0 * float(jnp.max(k_spring)),
+        routing_left=routing_left,
+        routing_right=routing_right,
+    )
+
+
+def tension_schedule_left(t):
+    return jnp.where(
+        t < 1.0, 3.0 * t,
+        jnp.where(t < 3.5, 3.0, jnp.maximum(0.0, 3.0 - 6.0 * (t - 3.5))),
+    )
+
+
+def tension_schedule_right(t):
+    return jnp.where(
+        (t > 5.0) & (t < 7.0),
+        2.5 * jnp.sin(jnp.pi * (t - 5.0) / 2.0),
+        0.0,
+    )
+
+
+def run(
+    params: RobotParams,
+    t_end: float = 8.0,
+    n_frames: int = 300,
+    method: str = 'Radau',
+    rtol: float = 1e-3,
+    atol: float = 1e-6,
+):
+    log("building RHS + Jacobian (lazy; first call compiles)...")
+    rhs_raw, jac_raw = make_rhs(params, tension_schedule_left, tension_schedule_right)
+    n = params.n
+    y0 = np.zeros(2 * n)
+
+    log("warming up JIT: calling RHS once...")
+    t0 = time.time()
+    _ = rhs_raw(0.0, y0)
+    log(f"  RHS compiled + first call in {time.time() - t0:.1f} s")
+
+    log("warming up JIT: calling Jacobian once...")
+    t0 = time.time()
+    _ = jac_raw(0.0, y0)
+    log(f"  Jacobian compiled + first call in {time.time() - t0:.1f} s")
+
+    # Wrap RHS with a progress counter. Check time only every N calls so the
+    # counter itself doesn't dominate when the integrator takes tiny steps.
+    counter = {'n': 0, 't_last': time.time(), 't_max': 0.0}
+    PROGRESS_EVERY = 5000
+
+    def rhs(t, y):
+        counter['n'] += 1
+        if counter['n'] % PROGRESS_EVERY == 0:
+            counter['t_max'] = max(counter['t_max'], float(t))
+            now = time.time()
+            if now - counter['t_last'] > 1.0:
+                rate = PROGRESS_EVERY / (now - counter['t_last'] + 1e-9)
+                log(f"  integrating: t_sim={counter['t_max']:.3f}/{t_end:.1f} s, "
+                    f"rhs calls={counter['n']}, {rate:.0f}/s")
+                counter['t_last'] = now
+        return rhs_raw(t, y)
+
+    log(f"starting solve_ivp (method={method}, rtol={rtol:g}, atol={atol:g})...")
+    t_eval = np.linspace(0.0, t_end, n_frames)
+    t0 = time.time()
+    sol = solve_ivp(
+        rhs, (0.0, t_end), y0,
+        method=method, jac=jac_raw, t_eval=t_eval,
+        rtol=rtol, atol=atol,
+    )
+    log(f"  solve_ivp done in {time.time() - t0:.1f} s")
+    log(f"  success={sol.success}  message={sol.message}")
+    log(f"  steps={len(sol.t)}  nfev={sol.nfev}  njev={sol.njev}")
+    return sol
+
+
+def _build_figure(params: RobotParams, sol):
+    n = params.n
+    total_L = float(jnp.sum(params.L))
+
+    fig, (ax, ax2) = plt.subplots(2, 1, figsize=(9, 7), height_ratios=[3, 1])
+    ax.set_aspect('equal')
+    ax.set_xlim(-0.2 * total_L, 1.1 * total_L)
+    ax.set_ylim(-0.6 * total_L, 0.6 * total_L)
+    ax.grid(True, alpha=0.3)
+    ax.set_title('Tendon-driven chain')
+
+    chain_line, = ax.plot([], [], 'o-', lw=4, color='steelblue',
+                          markersize=8, markerfacecolor='white', zorder=3)
+    cable_L_line, = ax.plot([], [], '-', lw=1.5, color='crimson',
+                            alpha=0.85, label='left cable')
+    cable_R_line, = ax.plot([], [], '-', lw=1.5, color='seagreen',
+                            alpha=0.85, label='right cable')
+    ax.plot([0, total_L], [0, 0], '--', lw=0.8, color='gray', alpha=0.5)
+    ax.legend(loc='lower right')
+    time_text = ax.text(0.02, 0.95, '', transform=ax.transAxes,
+                        verticalalignment='top', family='monospace')
+
+    t_dense = np.linspace(sol.t[0], sol.t[-1], 400)
+    T_L = np.asarray(tension_schedule_left(jnp.asarray(t_dense)))
+    T_R = np.asarray(tension_schedule_right(jnp.asarray(t_dense)))
+    ax2.plot(t_dense, T_L, color='crimson', label='T_L')
+    ax2.plot(t_dense, T_R, color='seagreen', label='T_R')
+    ax2.set_xlabel('time [s]')
+    ax2.set_ylabel('tension [N]')
+    ax2.legend(loc='upper right')
+    ax2.grid(True, alpha=0.3)
+    cursor = ax2.axvline(sol.t[0], color='k', lw=0.8, alpha=0.5)
+
+    def set_frame(i):
+        theta = jnp.asarray(sol.y[:n, i])
+        chain = np.asarray(chain_polyline(theta, params))
+        cL = np.asarray(cable_polyline(theta, params.routing_left, params))
+        cR = np.asarray(cable_polyline(theta, params.routing_right, params))
+        chain_line.set_data(chain[:, 0], chain[:, 1])
+        cable_L_line.set_data(cL[:, 0], cL[:, 1])
+        cable_R_line.set_data(cR[:, 0], cR[:, 1])
+        t = sol.t[i]
+        tl = float(tension_schedule_left(jnp.asarray(t)))
+        tr = float(tension_schedule_right(jnp.asarray(t)))
+        time_text.set_text(f't = {t:5.2f} s\nT_L = {tl:4.2f} N\nT_R = {tr:4.2f} N')
+        cursor.set_xdata([t, t])
+        return chain_line, cable_L_line, cable_R_line, time_text, cursor
+
+    return fig, set_frame
+
+
+def save_snapshots(params: RobotParams, sol, prefix: str = 'snapshot') -> None:
+    """Always-on artifact: save PNGs at t=0, mid, end so there's evidence
+    of a run even if no GUI window can open."""
+    n_frames = len(sol.t)
+    picks = [0, n_frames // 2, n_frames - 1]
+    for i in picks:
+        fig, set_frame = _build_figure(params, sol)
+        set_frame(i)
+        fname = f'{prefix}_t{sol.t[i]:.2f}.png'.replace('.', '_', 1)
+        fig.savefig(fname, dpi=120, bbox_inches='tight')
+        plt.close(fig)
+        log(f"  saved {fname}")
+
+
+def show_or_save(params: RobotParams, sol, save_mp4: bool = False) -> None:
+    backend = matplotlib.get_backend().lower()
+    interactive = backend not in ('agg', 'pdf', 'svg', 'ps')
+    log(f"matplotlib backend = {matplotlib.get_backend()} "
+        f"(interactive={interactive})")
+
+    save_snapshots(params, sol)
+
+    if save_mp4 or not interactive:
+        log("rendering animation to file (this can take a while)...")
+        fig, set_frame = _build_figure(params, sol)
+        anim = animation.FuncAnimation(
+            fig, set_frame, frames=len(sol.t), interval=30, blit=False, repeat=False,
+        )
+        out = 'simulation.mp4'
+        try:
+            anim.save(out, fps=30, dpi=120)
+            log(f"  saved {out}")
+        except Exception as exc:                       # ffmpeg missing, etc.
+            log(f"  mp4 save failed ({exc}); falling back to GIF")
+            out = 'simulation.gif'
+            anim.save(out, fps=30, writer='pillow')
+            log(f"  saved {out}")
+        plt.close(fig)
+        return
+
+    log("opening interactive matplotlib window (close it to exit)...")
+    fig, set_frame = _build_figure(params, sol)
+    anim = animation.FuncAnimation(
+        fig, set_frame, frames=len(sol.t), interval=30, blit=False, repeat=True,
+    )
+    plt.tight_layout()
+    plt.show()
+
+
+if __name__ == '__main__':
+    save_mp4 = '--save' in sys.argv
+    fast = '--fast' in sys.argv         # very loose tolerances for quick iteration
+    method = 'LSODA' if '--lsoda' in sys.argv else 'Radau'
+
+    log("=== tendon-driven chain simulation ===")
+    params = default_params()
+    log(f"  n={params.n}, total length={float(jnp.sum(params.L)):.3f} m, "
+        f"k_spring={np.asarray(params.k_spring)}")
+
+    kwargs = dict(method=method)
+    if fast:
+        kwargs.update(rtol=1e-2, atol=1e-4)
+    sol = run(params, **kwargs)
+    show_or_save(params, sol, save_mp4=save_mp4)
+    log("done.")
