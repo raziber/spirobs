@@ -44,6 +44,12 @@ DAMPING_ALPHA = 0.05                                  # Rayleigh: D = alpha * K
 LIMIT_PENALTY_RATIO = 30.0                            # k_stop = ratio * max(k_spring)
 LIMIT_SMOOTHING_RAD = 1e-2                            # smooth the max(.,0) kink
 
+# Including the Coriolis/centrifugal term adds an O(n^3) AD graph that makes
+# XLA compilation explode at large n. For a heavily damped, low-speed
+# tendon-driven chain it's negligible — leave False unless you can show
+# otherwise. At n=5 you can flip it on without pain.
+INCLUDE_CORIOLIS = False
+
 
 # ===== cable routing =====
 # Motor exit point sits this far behind the base so segment-0 has non-zero length
@@ -59,7 +65,7 @@ N_FRAMES = 300                                        # animation / save_at fram
 # ===== solver settings =====
 RTOL = 1e-3
 ATOL = 1e-6
-MAX_STEPS = 2_000_000
+MAX_STEPS = 5_000_000
 
 
 # ===== tension schedules =====

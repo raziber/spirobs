@@ -40,6 +40,7 @@ from model import (
     cable_polyline,
     make_rhs,
     make_rhs_jax,
+    make_rhs_np,
 )
 import config
 
@@ -89,10 +90,60 @@ def params_from_config() -> RobotParams:
         theta_rest=theta_rest,
         theta_min=theta_min, theta_max=theta_max,
         damping_alpha=config.DAMPING_ALPHA,
-        k_stop=config.LIMIT_PENALTY_RATIO * float(jnp.max(k_spring)),
+        # Per-joint k_stop so the limit-penalty timescale scales with each
+        # joint's natural frequency. A global `ratio * max(k_spring)` would
+        # make the tip joints' limits 1000x stiffer than their dynamics,
+        # forcing micro-steps when a tip joint hits its limit.
+        k_stop=config.LIMIT_PENALTY_RATIO * k_spring,
         routing_left=routing_left,
         routing_right=routing_right,
     )
+
+
+def run_numpy(
+    params: RobotParams,
+    t_end: float = config.T_END,
+    n_frames: int = config.N_FRAMES,
+    method: str = 'RK45',
+    rtol: float = config.RTOL,
+    atol: float = config.ATOL,
+):
+    """Pure-numpy + scipy path. No compile step. Best for n >= ~15."""
+    log("building pure-numpy rhs (no compile step)...")
+    rhs = make_rhs_np(
+        params, tension_schedule_left, tension_schedule_right,
+        limit_smoothing=config.LIMIT_SMOOTHING_RAD,
+    )
+    n = params.n
+    y0 = np.zeros(2 * n)
+
+    counter = {'n': 0, 't_last': time.time(), 't_max': 0.0}
+    PROGRESS_EVERY = 5000
+
+    def wrapped(t, y):
+        counter['n'] += 1
+        if counter['n'] % PROGRESS_EVERY == 0:
+            counter['t_max'] = max(counter['t_max'], float(t))
+            now = time.time()
+            if now - counter['t_last'] > 1.0:
+                rate = PROGRESS_EVERY / (now - counter['t_last'] + 1e-9)
+                log(f"  integrating: t_sim={counter['t_max']:.3f}/{t_end:.1f} s, "
+                    f"rhs calls={counter['n']}, {rate:.0f}/s")
+                counter['t_last'] = now
+        return rhs(t, y)
+
+    log(f"starting solve_ivp (method={method}, rtol={rtol:g}, atol={atol:g})...")
+    t_eval = np.linspace(0.0, t_end, n_frames)
+    t0 = time.time()
+    sol = solve_ivp(
+        wrapped, (0.0, t_end), y0,
+        method=method, t_eval=t_eval,
+        rtol=rtol, atol=atol,
+    )
+    log(f"  solve_ivp done in {time.time() - t0:.1f} s")
+    log(f"  success={sol.success}  message={sol.message}")
+    log(f"  rhs evals={sol.nfev}  steps stored={len(sol.t)}")
+    return sol
 
 
 def run_diffrax(
@@ -113,6 +164,7 @@ def run_diffrax(
     rhs_fn = make_rhs_jax(
         params, tension_schedule_left, tension_schedule_right,
         limit_smoothing=config.LIMIT_SMOOTHING_RAD,
+        include_coriolis=config.INCLUDE_CORIOLIS,
     )
     term = diffrax.ODETerm(rhs_fn)
     # Tsit5 is explicit 4(5) RK. With the joint-limit smoothing, the dynamics
@@ -312,8 +364,14 @@ def show_or_save(params: RobotParams, sol, save_mp4: bool = False) -> None:
 if __name__ == '__main__':
     save_mp4 = '--save' in sys.argv
     fast = '--fast' in sys.argv         # very loose tolerances for quick iteration
-    use_scipy = '--scipy' in sys.argv   # opt out of diffrax, fall back to solve_ivp
-    method = 'LSODA' if '--lsoda' in sys.argv else 'Radau'
+    use_diffrax = '--diffrax' in sys.argv
+    use_scipy_jax = '--scipy-jax' in sys.argv
+    method = (
+        'LSODA' if '--lsoda' in sys.argv else
+        'Radau' if '--radau' in sys.argv else
+        'DOP853' if '--dop853' in sys.argv else
+        'RK45'
+    )
 
     log("=== tendon-driven chain simulation ===")
     params = params_from_config()
@@ -324,9 +382,17 @@ if __name__ == '__main__':
     log(f"  e_cable  = {np.asarray(config.CABLE_ECCENTRICITY)}")
 
     tol_kwargs = dict(rtol=1e-2, atol=1e-4) if fast else {}
-    if use_scipy:
+    if use_diffrax:
+        sol = run_diffrax(params, **tol_kwargs)
+    elif use_scipy_jax:
         sol = run_scipy(params, method=method, **tol_kwargs)
     else:
-        sol = run_diffrax(params, **tol_kwargs)
+        sol = run_numpy(params, method=method, **tol_kwargs)
+
+    if len(getattr(sol, 't', [])) == 0:
+        log(f"ERROR: solver produced no steps. message={sol.message}")
+        log("  try --radau (stiff implicit) or --dop853 (higher-order explicit)")
+        sys.exit(1)
+
     show_or_save(params, sol, save_mp4=save_mp4)
     log("done.")
