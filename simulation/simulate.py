@@ -47,7 +47,9 @@ import jax.numpy as jnp
 import matplotlib
 import matplotlib.pyplot as plt
 import matplotlib.animation as animation
+from matplotlib.patches import Circle
 from matplotlib.patches import Polygon
+from scipy.integrate import odeint
 from scipy.integrate import solve_ivp
 finish_step(
     "Import dependencies",
@@ -56,12 +58,16 @@ finish_step(
 )
 
 from model import (
+    CylinderObjectParams,
+    LinkContactParams,
     RobotParams,
     chain_polyline,
     cable_polyline,
     link_frames,
     make_rhs,
+    make_rhs_jax_contact,
     make_rhs_jax,
+    make_rhs_numba,
     make_rhs_np,
     make_static_residual_np,
 )
@@ -125,6 +131,31 @@ def params_from_config() -> RobotParams:
     )
 
 
+def object_params_from_config() -> CylinderObjectParams | None:
+    if not getattr(config, 'OBJECT_ENABLED', False):
+        return None
+    return CylinderObjectParams(
+        radius=float(config.OBJECT_RADIUS),
+        mass=float(config.OBJECT_MASS),
+        table_mu=float(config.TABLE_FRICTION_COEFF),
+        gravity=float(config.GRAVITY),
+        friction_speed_smoothing=float(config.FRICTION_SPEED_SMOOTHING),
+        initial_position=np.asarray(config.OBJECT_INITIAL_POSITION, dtype=float),
+        initial_velocity=np.asarray(config.OBJECT_INITIAL_VELOCITY, dtype=float),
+    )
+
+
+def link_contact_from_config(params: RobotParams) -> LinkContactParams | None:
+    if not getattr(config, 'OBJECT_ENABLED', False):
+        return None
+    return LinkContactParams(
+        local_vertices=_link_shape_vertices_local(params),
+        stiffness=float(config.CONTACT_STIFFNESS),
+        damping=float(config.CONTACT_DAMPING),
+        link_mu=float(config.LINK_OBJECT_FRICTION_COEFF),
+    )
+
+
 def run_static(
     params: RobotParams,
     t_end: float = config.T_END,
@@ -183,6 +214,8 @@ def run_static(
 
 def run_numpy(
     params: RobotParams,
+    object_params: CylinderObjectParams | None = None,
+    link_contact: LinkContactParams | None = None,
     t_end: float = config.T_END,
     n_frames: int = config.N_FRAMES,
     method: str = 'RK45',
@@ -194,10 +227,15 @@ def run_numpy(
     rhs = make_rhs_np(
         params, tension_schedule_left, tension_schedule_right,
         limit_smoothing=config.LIMIT_SMOOTHING_RAD,
+        object_params=object_params,
+        link_contact=link_contact,
     )
     finish_step("Build NumPy RHS", step)
     n = params.n
-    y0 = np.zeros(2 * n)
+    y0 = np.zeros(2 * n + (4 if object_params is not None else 0))
+    if object_params is not None:
+        y0[2 * n:2 * n + 2] = object_params.initial_position
+        y0[2 * n + 2:2 * n + 4] = object_params.initial_velocity
 
     counter = {'n': 0, 't_last': time.time(), 't_max': 0.0}
     PROGRESS_EVERY = 5000
@@ -230,8 +268,138 @@ def run_numpy(
     return sol
 
 
+def run_numba(
+    params: RobotParams,
+    object_params: CylinderObjectParams | None = None,
+    link_contact: LinkContactParams | None = None,
+    t_end: float = config.T_END,
+    n_frames: int = config.N_FRAMES,
+    method: str = 'RK45',
+    rtol: float = config.RTOL,
+    atol: float = config.ATOL,
+):
+    """SciPy solver with a Numba-compiled RHS core."""
+    step = start_step("Build Numba RHS")
+    rhs = make_rhs_numba(
+        params,
+        tension_schedule_left,
+        tension_schedule_right,
+        limit_smoothing=config.LIMIT_SMOOTHING_RAD,
+        object_params=object_params,
+        link_contact=link_contact,
+    )
+    finish_step("Build Numba RHS", step)
+
+    n = params.n
+    y0 = np.zeros(2 * n + (4 if object_params is not None else 0))
+    if object_params is not None:
+        y0[2 * n:2 * n + 2] = object_params.initial_position
+        y0[2 * n + 2:2 * n + 4] = object_params.initial_velocity
+
+    step = start_step("Compile Numba RHS")
+    _ = rhs(0.0, y0)
+    finish_step("Compile Numba RHS", step)
+
+    counter = {'n': 0, 't_last': time.time(), 't_max': 0.0}
+    PROGRESS_EVERY = 10000
+
+    def wrapped(t, y):
+        counter['n'] += 1
+        if counter['n'] % PROGRESS_EVERY == 0:
+            counter['t_max'] = max(counter['t_max'], float(t))
+            now = time.time()
+            if now - counter['t_last'] > 1.0:
+                rate = PROGRESS_EVERY / (now - counter['t_last'] + 1e-9)
+                log(f"Integrating: t={counter['t_max']:.3f}/{t_end:.1f}s | "
+                    f"rhs={counter['n']} | {rate:.0f}/s")
+                counter['t_last'] = now
+        return rhs(t, y)
+
+    step_label = f"Integrate ODE ({method}, Numba)"
+    step = start_step(f"{step_label} rtol={rtol:g} atol={atol:g}")
+    t_eval = np.linspace(0.0, t_end, n_frames)
+    sol = solve_ivp(
+        wrapped, (0.0, t_end), y0,
+        method=method, t_eval=t_eval,
+        rtol=rtol, atol=atol,
+    )
+    finish_step(
+        step_label,
+        step,
+        f"success={sol.success}, rhs={sol.nfev}, frames={len(sol.t)}, {sol.message}",
+    )
+    return sol
+
+
+def run_numba_odeint(
+    params: RobotParams,
+    object_params: CylinderObjectParams | None = None,
+    link_contact: LinkContactParams | None = None,
+    t_end: float = config.T_END,
+    n_frames: int = config.N_FRAMES,
+    rtol: float = config.RTOL,
+    atol: float = config.ATOL,
+):
+    """Fast LSODA path using scipy.odeint plus the Numba RHS core."""
+    from types import SimpleNamespace
+
+    step = start_step("Build Numba RHS")
+    rhs = make_rhs_numba(
+        params,
+        tension_schedule_left,
+        tension_schedule_right,
+        limit_smoothing=config.LIMIT_SMOOTHING_RAD,
+        object_params=object_params,
+        link_contact=link_contact,
+    )
+    finish_step("Build Numba RHS", step)
+
+    n = params.n
+    y0 = np.zeros(2 * n + (4 if object_params is not None else 0))
+    if object_params is not None:
+        y0[2 * n:2 * n + 2] = object_params.initial_position
+        y0[2 * n + 2:2 * n + 4] = object_params.initial_velocity
+
+    step = start_step("Compile Numba RHS")
+    _ = rhs(0.0, y0)
+    finish_step("Compile Numba RHS", step)
+
+    def wrapped(y, t):
+        return rhs(t, y)
+
+    ts = np.linspace(0.0, t_end, n_frames)
+    step = start_step(f"Integrate ODE (odeint LSODA, Numba) rtol={rtol:g} atol={atol:g}")
+    y, info = odeint(
+        wrapped,
+        y0,
+        ts,
+        rtol=rtol,
+        atol=atol,
+        mxstep=config.MAX_STEPS,
+        full_output=True,
+    )
+    message = str(info.get('message', ''))
+    success = 'successful' in message.lower()
+    nfe = int(np.asarray(info.get('nfe', [0]))[-1])
+    finish_step(
+        "Integrate ODE (odeint LSODA, Numba)",
+        step,
+        f"success={success}, rhs={nfe}, frames={len(ts)}, {message}",
+    )
+    return SimpleNamespace(
+        t=ts,
+        y=y.T,
+        success=success,
+        message=message,
+        nfev=nfe,
+        njev=int(np.asarray(info.get('nje', [0]))[-1]),
+    )
+
+
 def run_diffrax(
     params: RobotParams,
+    object_params: CylinderObjectParams | None = None,
+    link_contact: LinkContactParams | None = None,
     t_end: float = config.T_END,
     n_frames: int = config.N_FRAMES,
     rtol: float = config.RTOL,
@@ -245,11 +413,22 @@ def run_diffrax(
     from types import SimpleNamespace
 
     step = start_step("Build Diffrax RHS")
-    rhs_fn = make_rhs_jax(
-        params, tension_schedule_left, tension_schedule_right,
-        limit_smoothing=config.LIMIT_SMOOTHING_RAD,
-        include_coriolis=config.INCLUDE_CORIOLIS,
-    )
+    if object_params is None:
+        rhs_fn = make_rhs_jax(
+            params, tension_schedule_left, tension_schedule_right,
+            limit_smoothing=config.LIMIT_SMOOTHING_RAD,
+            include_coriolis=config.INCLUDE_CORIOLIS,
+        )
+    else:
+        rhs_fn = make_rhs_jax_contact(
+            params,
+            tension_schedule_left,
+            tension_schedule_right,
+            object_params,
+            link_contact,
+            limit_smoothing=config.LIMIT_SMOOTHING_RAD,
+            include_coriolis=config.INCLUDE_CORIOLIS,
+        )
     term = diffrax.ODETerm(rhs_fn)
     # Tsit5 is explicit 4(5) RK. With the joint-limit smoothing, the dynamics
     # are now C^infinity, and Tsit5 typically wins over implicit methods for
@@ -259,7 +438,10 @@ def run_diffrax(
     controller = diffrax.PIDController(rtol=rtol, atol=atol)
     ts = jnp.linspace(0.0, t_end, n_frames)
     saveat = diffrax.SaveAt(ts=ts)
-    y0 = jnp.zeros(2 * params.n)
+    y0 = jnp.zeros(2 * params.n + (4 if object_params is not None else 0))
+    if object_params is not None:
+        y0 = y0.at[2 * params.n:2 * params.n + 2].set(jnp.asarray(object_params.initial_position))
+        y0 = y0.at[2 * params.n + 2:2 * params.n + 4].set(jnp.asarray(object_params.initial_velocity))
     finish_step("Build Diffrax RHS", step)
 
     @eqx.filter_jit
@@ -292,6 +474,81 @@ def run_diffrax(
         message=str(sol_dx.result),
         nfev=int(sol_dx.stats['num_steps']),
         njev=int(sol_dx.stats.get('num_jacobian_evaluations', 0)),
+    )
+
+
+def run_jax_fixed(
+    params: RobotParams,
+    object_params: CylinderObjectParams | None = None,
+    link_contact: LinkContactParams | None = None,
+    t_end: float = config.T_END,
+    n_frames: int = config.N_FRAMES,
+    max_dt: float = config.JAX_FIXED_DT,
+):
+    """Compiled fixed-step RK4 path for fast previews of the full ODE."""
+    from types import SimpleNamespace
+
+    step = start_step("Build JAX full-state RHS")
+    rhs_fn = make_rhs_jax_contact(
+        params,
+        tension_schedule_left,
+        tension_schedule_right,
+        object_params,
+        link_contact,
+        limit_smoothing=config.LIMIT_SMOOTHING_RAD,
+        include_coriolis=config.INCLUDE_CORIOLIS,
+    )
+    finish_step("Build JAX full-state RHS", step)
+
+    n = params.n
+    y0 = jnp.zeros(2 * n + (4 if object_params is not None else 0))
+    if object_params is not None:
+        y0 = y0.at[2 * n:2 * n + 2].set(jnp.asarray(object_params.initial_position))
+        y0 = y0.at[2 * n + 2:2 * n + 4].set(jnp.asarray(object_params.initial_velocity))
+
+    frame_dt = t_end / max(n_frames - 1, 1)
+    substeps_per_frame = max(1, int(np.ceil(frame_dt / max_dt)))
+    dt = frame_dt / substeps_per_frame
+    total_steps = substeps_per_frame * max(n_frames - 1, 0)
+
+    @jax.jit
+    def integrate(y0_):
+        def rk4_step(carry, _):
+            y, t = carry
+            k1 = rhs_fn(t, y, None)
+            k2 = rhs_fn(t + 0.5 * dt, y + 0.5 * dt * k1, None)
+            k3 = rhs_fn(t + 0.5 * dt, y + 0.5 * dt * k2, None)
+            k4 = rhs_fn(t + dt, y + dt * k3, None)
+            y_next = y + (dt / 6.0) * (k1 + 2.0 * k2 + 2.0 * k3 + k4)
+            return (y_next, t + dt), None
+
+        def frame_step(carry, _):
+            carry, _ = jax.lax.scan(rk4_step, carry, None, length=substeps_per_frame)
+            y, _ = carry
+            return carry, y
+
+        (_, _), ys_tail = jax.lax.scan(frame_step, (y0_, 0.0), None, length=max(n_frames - 1, 0))
+        return jnp.concatenate([y0_[None, :], ys_tail], axis=0)
+
+    step = start_step(
+        f"Trace, compile, and integrate JAX RK4 "
+        f"(dt={dt:g}, steps={total_steps})"
+    )
+    ys = integrate(y0)
+    ys.block_until_ready()
+    finish_step("Trace, compile, and integrate JAX RK4", step)
+    ys_np = np.asarray(ys)
+    finite = bool(np.all(np.isfinite(ys_np)))
+    if not finite:
+        log("WARNING: JAX RK4 produced non-finite values; reduce JAX_FIXED_DT or use --numba.")
+
+    return SimpleNamespace(
+        t=np.linspace(0.0, t_end, n_frames),
+        y=ys_np.T,
+        success=finite,
+        message=f'jax-fixed-rk4 dt={dt:g}' if finite else f'jax-fixed-rk4 non-finite dt={dt:g}',
+        nfev=4 * total_steps,
+        njev=0,
     )
 
 
@@ -426,9 +683,12 @@ def _link_shape_vertices_world(
 def _build_figure(params: RobotParams, sol):
     n = params.n
     total_L = float(jnp.sum(params.L))
+    has_object = sol.y.shape[0] >= 2 * n + 4
+    object_radius = float(getattr(config, 'OBJECT_RADIUS', 0.0))
     chain_color = '#0072B2'   # Okabe-Ito blue
     left_color = '#D55E00'    # Okabe-Ito vermillion/orange
     right_color = '#CC79A7'   # Okabe-Ito reddish purple
+    object_color = '#009E73'  # Okabe-Ito bluish green
 
     link_lengths = np.asarray(params.L, dtype=float)
     point_lengths = np.concatenate([
@@ -442,8 +702,18 @@ def _build_figure(params: RobotParams, sol):
 
     fig, (ax, ax2) = plt.subplots(2, 1, figsize=(9, 7), height_ratios=[3, 1])
     ax.set_aspect('equal')
-    ax.set_xlim(-0.2 * total_L, 1.1 * total_L)
-    ax.set_ylim(-0.6 * total_L, 0.6 * total_L)
+    x_min = -0.2 * total_L
+    x_max = 1.1 * total_L
+    y_min = -0.6 * total_L
+    y_max = 0.6 * total_L
+    if has_object:
+        object_positions = sol.y[2 * n:2 * n + 2, :]
+        x_min = min(x_min, float(np.min(object_positions[0])) - 3.0 * object_radius)
+        x_max = max(x_max, float(np.max(object_positions[0])) + 3.0 * object_radius)
+        y_min = min(y_min, float(np.min(object_positions[1])) - 3.0 * object_radius)
+        y_max = max(y_max, float(np.max(object_positions[1])) + 3.0 * object_radius)
+    ax.set_xlim(x_min, x_max)
+    ax.set_ylim(y_min, y_max)
     ax.grid(True, alpha=0.3)
     ax.set_title('Tendon-driven chain')
 
@@ -475,6 +745,21 @@ def _build_figure(params: RobotParams, sol):
                             alpha=0.85, label='left cable')
     cable_R_line, = ax.plot([], [], '-', lw=1.7, color=right_color,
                             alpha=0.85, label='right cable')
+    object_patch = None
+    object_trace = None
+    if has_object:
+        object_patch = Circle(
+            (np.nan, np.nan),
+            object_radius,
+            facecolor=object_color,
+            edgecolor='black',
+            linewidth=1.0,
+            alpha=0.72,
+            zorder=5,
+            label='cylinder',
+        )
+        ax.add_patch(object_patch)
+        object_trace, = ax.plot([], [], '-', lw=1.0, color=object_color, alpha=0.45)
     ax.plot([0, total_L], [0, 0], '--', lw=0.8, color='gray', alpha=0.5)
     ax.legend(loc='lower right')
     time_text = ax.text(0.02, 0.95, '', transform=ax.transAxes,
@@ -485,8 +770,11 @@ def _build_figure(params: RobotParams, sol):
     T_R = np.asarray(tension_schedule_right(jnp.asarray(t_dense)))
     ax2.plot(t_dense, T_L, color=left_color, label='T_L')
     ax2.plot(t_dense, T_R, color=right_color, label='T_R')
+    if has_object:
+        object_speeds = np.linalg.norm(sol.y[2 * n + 2:2 * n + 4, :], axis=0)
+        ax2.plot(sol.t, object_speeds, color=object_color, label='object speed [m/s]')
     ax2.set_xlabel('time [s]')
-    ax2.set_ylabel('tension [N]')
+    ax2.set_ylabel('tension [N] / speed [m/s]')
     ax2.legend(loc='upper right')
     ax2.grid(True, alpha=0.3)
     cursor = ax2.axvline(sol.t[0], color='k', lw=0.8, alpha=0.5)
@@ -503,14 +791,29 @@ def _build_figure(params: RobotParams, sol):
         joint_markers.set_offsets(chain)
         cable_L_line.set_data(cL[:, 0], cL[:, 1])
         cable_R_line.set_data(cR[:, 0], cR[:, 1])
+        object_speed_text = ''
+        extra_artists = []
+        if has_object:
+            obj_pos = sol.y[2 * n:2 * n + 2, i]
+            obj_vel = sol.y[2 * n + 2:2 * n + 4, i]
+            assert object_patch is not None
+            assert object_trace is not None
+            object_patch.center = (float(obj_pos[0]), float(obj_pos[1]))
+            object_trace.set_data(sol.y[2 * n, :i + 1], sol.y[2 * n + 1, :i + 1])
+            object_speed_text = f'\nv_obj = {np.linalg.norm(obj_vel):4.3f} m/s'
+            extra_artists.extend([object_patch, object_trace])
         t = sol.t[i]
         tl = float(tension_schedule_left(jnp.asarray(t)))
         tr = float(tension_schedule_right(jnp.asarray(t)))
-        time_text.set_text(f't = {t:5.2f} s\nT_L = {tl:4.2f} N\nT_R = {tr:4.2f} N')
+        time_text.set_text(
+            f't = {t:5.2f} s\nT_L = {tl:4.2f} N\nT_R = {tr:4.2f} N'
+            f'{object_speed_text}'
+        )
         cursor.set_xdata([t, t])
         return (
             *link_shape_patches,
-            chain_line, joint_markers, cable_L_line, cable_R_line, time_text, cursor,
+            chain_line, joint_markers, cable_L_line, cable_R_line,
+            *extra_artists, time_text, cursor,
         )
 
     return fig, set_frame
@@ -525,6 +828,10 @@ def show_or_save(
     backend = matplotlib.get_backend().lower()
     interactive = backend not in ('agg', 'pdf', 'svg', 'ps')
     log(f"Matplotlib backend: {matplotlib.get_backend()} | interactive={interactive}")
+
+    if not save_gif and not show_window:
+        log("Render skipped: gif=off and window=off")
+        return
 
     if save_gif or not interactive:
         step = start_step("Render GIF")
@@ -558,7 +865,9 @@ if __name__ == '__main__':
     save_gif = '--no-gif' not in sys.argv and '--no-save' not in sys.argv
     show_window = '--show' in sys.argv
     fast = '--fast' in sys.argv         # very loose tolerances for quick iteration
+    use_numba = '--numba' in sys.argv
     use_diffrax = '--diffrax' in sys.argv
+    use_jax_fixed = '--jax-fixed' in sys.argv
     use_scipy_jax = '--scipy-jax' in sys.argv
     # Default to Radau: implicit, stiff-aware. At n=25 with stiff joint-limit
     # penalties + cable nonlinearity, RK45 (explicit) collapses dt to ~1e-5 and
@@ -568,14 +877,18 @@ if __name__ == '__main__':
         'RK45' if '--rk45' in sys.argv else
         'LSODA' if '--lsoda' in sys.argv else
         'DOP853' if '--dop853' in sys.argv else
+        'BDF' if '--bdf' in sys.argv else
         'Radau'
     )
+    explicit_solve_ivp_method = any(flag in sys.argv for flag in ('--rk45', '--lsoda', '--dop853', '--bdf'))
 
     log("Tendon-driven chain simulation")
     log(f"Output: gif={'on' if save_gif else 'off'} | window={'on' if show_window else 'off'}")
 
     step = start_step("Build robot parameters")
     params = params_from_config()
+    object_params = object_params_from_config()
+    link_contact = link_contact_from_config(params) if object_params is not None else None
     link_lengths = np.asarray(params.L)
     link_masses = np.asarray(params.m)
     spring_stiffness = np.asarray(params.k_spring)
@@ -591,22 +904,73 @@ if __name__ == '__main__':
             f"cable_e={cable_e[0]:.4f}->{cable_e[-1]:.4f}m"
         ),
     )
+    if object_params is not None:
+        log(
+            "Object enabled: "
+            f"radius={object_params.radius:.3f}m, mass={object_params.mass:.3f}kg, "
+            f"x0={object_params.initial_position}, v0={object_params.initial_velocity}, "
+            f"table_mu={object_params.table_mu:.2f}, link_mu={config.LINK_OBJECT_FRICTION_COEFF:.2f}"
+        )
 
     rtol = 1e-2 if fast else config.RTOL
     atol = 1e-4 if fast else config.ATOL
     use_static = '--static' in sys.argv
     if use_static:
+        if object_params is not None:
+            log("Object dynamics skipped in --static mode; use the default NumPy ODE path for contact.")
         sol = run_static(params)
+    elif use_jax_fixed:
+        sol = run_jax_fixed(
+            params,
+            object_params=object_params,
+            link_contact=link_contact,
+        )
+    elif use_numba:
+        if explicit_solve_ivp_method:
+            sol = run_numba(
+                params,
+                object_params=object_params,
+                link_contact=link_contact,
+                method=method,
+                rtol=rtol,
+                atol=atol,
+            )
+        else:
+            sol = run_numba_odeint(
+                params,
+                object_params=object_params,
+                link_contact=link_contact,
+                rtol=rtol,
+                atol=atol,
+            )
     elif use_diffrax:
-        sol = run_diffrax(params, rtol=rtol, atol=atol)
+        sol = run_diffrax(
+            params,
+            object_params=object_params,
+            link_contact=link_contact,
+            rtol=rtol,
+            atol=atol,
+        )
     elif use_scipy_jax:
+        if object_params is not None:
+            log("Object dynamics skipped in --scipy-jax mode; use the default NumPy ODE path for contact.")
         sol = run_scipy(params, method=method, rtol=rtol, atol=atol)
     else:
-        sol = run_numpy(params, method=method, rtol=rtol, atol=atol)
+        sol = run_numpy(
+            params,
+            object_params=object_params,
+            link_contact=link_contact,
+            method=method,
+            rtol=rtol,
+            atol=atol,
+        )
 
     if len(getattr(sol, 't', [])) == 0:
         log(f"ERROR: solver produced no steps | {sol.message}")
         log("Try Radau, DOP853, or looser tolerances.")
+        sys.exit(1)
+    if not getattr(sol, 'success', True):
+        log(f"ERROR: solver did not finish cleanly | {sol.message}")
         sys.exit(1)
 
     show_or_save(params, sol, save_gif=save_gif, show_window=show_window)
