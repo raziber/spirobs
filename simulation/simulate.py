@@ -11,6 +11,7 @@ from __future__ import annotations
 import os
 import sys
 import time
+from typing import Any, Callable, cast
 
 import numpy as np
 
@@ -66,8 +67,9 @@ import config
 
 # Re-export the user-edited tension schedules so the rest of the script keeps
 # referring to them under stable names.
-tension_schedule_left = config.tension_left
-tension_schedule_right = config.tension_right
+TensionSchedule = Callable[[Any], Any]
+tension_schedule_left = cast(TensionSchedule, config.tension_left)
+tension_schedule_right = cast(TensionSchedule, config.tension_right)
 
 
 def params_from_config() -> RobotParams:
@@ -131,7 +133,7 @@ def run_static(
 
     Valid when the per-joint damping ratio is >> 1 (the inertia/transient
     contribution decays well within one sample interval), which holds for the
-    default geometric-scaling parameters by ~5–50x. Cost is roughly
+    default geometric-scaling parameters by ~5-50x. Cost is roughly
     (n_frames * ~5 RHS evals) instead of (~thousands of RHS evals from RK45),
     so for n=25 this is ~100x faster than `run_numpy` end-to-end.
     """
@@ -235,7 +237,7 @@ def run_diffrax(
     max_steps: int = config.MAX_STEPS,
 ):
     """Diffrax integration: the whole ODE loop runs inside one jit'd kernel,
-    so there's no Python ↔ JAX overhead per step."""
+    so there's no Python <-> JAX overhead per step."""
     import diffrax
     import equinox as eqx
     from types import SimpleNamespace
@@ -270,6 +272,8 @@ def run_diffrax(
 
     step = start_step("Trace, compile, and integrate Diffrax")
     sol_dx = integrate(y0)
+    assert sol_dx.ts is not None
+    assert sol_dx.ys is not None
     sol_dx.ys.block_until_ready()                  # force completion before timing
     finish_step(
         "Trace, compile, and integrate Diffrax",
@@ -492,16 +496,17 @@ if __name__ == '__main__':
         ),
     )
 
-    tol_kwargs = dict(rtol=1e-2, atol=1e-4) if fast else {}
+    rtol = 1e-2 if fast else config.RTOL
+    atol = 1e-4 if fast else config.ATOL
     use_static = '--static' in sys.argv
     if use_static:
         sol = run_static(params)
     elif use_diffrax:
-        sol = run_diffrax(params, **tol_kwargs)
+        sol = run_diffrax(params, rtol=rtol, atol=atol)
     elif use_scipy_jax:
-        sol = run_scipy(params, method=method, **tol_kwargs)
+        sol = run_scipy(params, method=method, rtol=rtol, atol=atol)
     else:
-        sol = run_numpy(params, method=method, **tol_kwargs)
+        sol = run_numpy(params, method=method, rtol=rtol, atol=atol)
 
     if len(getattr(sol, 't', [])) == 0:
         log(f"ERROR: solver produced no steps | {sol.message}")
