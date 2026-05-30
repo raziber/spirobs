@@ -93,6 +93,25 @@ T_END = 8.0                                           # seconds of simulated tim
 N_FRAMES = 300                                        # animation / save_at frames
 
 
+# ===== object and contact =====
+# A tabletop cylinder is simulated in the x-y plane as a disk with planar
+# translation. The "table" friction is Coulomb-like and smoothed near zero speed
+# so the ODE solver does not chatter around rest.
+OBJECT_ENABLED = True
+OBJECT_RADIUS = 0.015                                 # m
+OBJECT_MASS = 0.055                                   # kg
+OBJECT_INITIAL_POSITION = np.array([0.3, -0.050])     # m, world x-y
+OBJECT_INITIAL_VELOCITY = np.array([0.080, 0.000])    # m/s, for friction demo
+
+GRAVITY = 9.81                                        # m/s^2
+TABLE_FRICTION_COEFF = 0.45                           # cylinder/table
+FRICTION_SPEED_SMOOTHING = 1e-2                       # m/s
+
+CONTACT_STIFFNESS = 300.0                             # N/m penalty stiffness
+CONTACT_DAMPING = 0.25                                # N*s/m normal damping
+LINK_OBJECT_FRICTION_COEFF = 0.35                     # cylinder/link
+
+
 # ===== solver settings =====
 # Tolerances are loose because the joint-limit smoothing (LIMIT_SMOOTHING_RAD
 # above) already injects ~1% error in the penalty zone; tightening RTOL past
@@ -108,18 +127,61 @@ MAX_STEPS = 5_000_000
 # Functions of time t (seconds). Must be jnp-compatible (use jnp.where, not if).
 # T_L, T_R >= 0 (cables can only pull). Add as many phases as you like.
 
+# Phase boundaries for the pack -> reach -> wrap -> grasp actuation profile.
+PACKING_END = 2.0
+REACHING_END = 4.0
+WRAPPING_END = 6.0
+GRASPING_END = T_END
+
+F1_HOLD_TENSION = 3.0
+F2_HOLD_TENSION = 4.0
+F2_GRASP_TENSION = 5.0
+
+# Rounded ramp corners avoid derivative jumps in the prescribed input. This
+# keeps the same phase targets as the graph while giving adaptive solvers a
+# much smoother forcing function to track.
+SMOOTH_ACTUATION = True
+
+# Maximum RK4 step used by the compiled JAX fixed-step preview path.
+JAX_FIXED_DT = 2e-3
+
+
+def _ramp(t, t0, t1, y0, y1):
+    progress = jnp.clip((t - t0) / (t1 - t0), 0.0, 1.0)
+    if SMOOTH_ACTUATION:
+        progress = progress * progress * (3.0 - 2.0 * progress)
+    return y0 + progress * (y1 - y0)
+
+
 def tension_left(t):
-    """Ramp to 3 N over 1 s, hold until 3.5 s, release linearly by 4.0 s."""
+    """F1: ramp during packing, hold through reaching, release during wrapping."""
     return jnp.where(
-        t < 1.0, 3.0 * t,
-        jnp.where(t < 3.5, 3.0, jnp.maximum(0.0, 3.0 - 6.0 * (t - 3.5))),
+        t < PACKING_END,
+        _ramp(t, 0.0, PACKING_END, 0.0, F1_HOLD_TENSION),
+        jnp.where(
+            t < REACHING_END,
+            F1_HOLD_TENSION,
+            jnp.where(
+                t < WRAPPING_END,
+                _ramp(t, REACHING_END, WRAPPING_END, F1_HOLD_TENSION, 0.0),
+                0.0,
+            ),
+        ),
     )
 
 
 def tension_right(t):
-    """Antagonistic half-sine pulse between 5 s and 7 s."""
+    """F2: idle during packing, ramp during reaching, hold, then grasp harder."""
     return jnp.where(
-        (t > 5.0) & (t < 7.0),
-        2.5 * jnp.sin(jnp.pi * (t - 5.0) / 2.0),
+        t < PACKING_END,
         0.0,
+        jnp.where(
+            t < REACHING_END,
+            _ramp(t, PACKING_END, REACHING_END, 0.0, F2_HOLD_TENSION),
+            jnp.where(
+                t < WRAPPING_END,
+                F2_HOLD_TENSION,
+                _ramp(t, WRAPPING_END, GRASPING_END, F2_HOLD_TENSION, F2_GRASP_TENSION),
+            ),
+        ),
     )

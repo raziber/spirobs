@@ -12,7 +12,8 @@ mild Rayleigh damping.
   autodiff so changing routing or geometry doesn't require re-deriving anything.
 - `simulate.py` — configured parameter set, tension schedule, integration
   via `scipy.integrate.solve_ivp` (`method='Radau'`), and matplotlib animation.
-- `requirements.txt` — `jax`, `numpy`, `scipy`, `matplotlib`.
+- `requirements.txt` — `jax`, `diffrax`, `numpy`, `scipy`, `matplotlib`,
+  `pillow`, and `numba`.
 
 ## Conventions
 
@@ -28,6 +29,9 @@ mild Rayleigh damping.
   default uses proximal-link meter coordinates and scales them by
   `LINK_SHAPE_SCALES = _g`. Use `"meters"` for literal unscaled vertices, or
   `"normalized"` for `(s / link_length, e / half_width)` coordinates.
+- A tabletop cylinder can be enabled with `OBJECT_ENABLED`. It is simulated as
+  a disk in the x-y plane, with table friction, polygon-circle contact against
+  the scaled link outlines, and tangential friction at link contacts.
 
 ## Equations of motion
 
@@ -51,6 +55,19 @@ The default run saves `simulation.gif` and does not save PNG snapshots. Use
 GIF output. The default solver path is pure NumPy + SciPy; JAX-backed paths are
 available with `--diffrax` or `--scipy-jax`.
 
+For contact-heavy runs, use the compiled Numba/LSODA path:
+
+```
+python simulate.py --numba --no-gif
+```
+
+`--numba` uses the same force model as the default dynamic path, but compiles
+the RHS and routes through `odeint`/LSODA. Explicit solver experiments are still
+available with flags such as `--numba --lsoda`, `--numba --bdf`, or
+`--numba --dop853`. `--jax-fixed` is an experimental compiled RK4 preview path;
+it is intentionally guarded because the default 25-link contact model is stiff
+enough for fixed-step explicit integration to become unstable.
+
 ## Build-up checks (do these before trusting the full sim)
 
 1. Set tensions to zero, release from a non-zero pose, confirm decay to
@@ -66,5 +83,5 @@ available with `--diffrax` or `--scipy-jax`.
 - No cable friction (capstan effect) at routing points.
 - Cable tension is the input; slack handling is unnecessary because `T >= 0` is
   assumed by the caller.
-- No gravity, no environment contact.
+- No gravity on the arm; tabletop gravity is only used for cylinder friction.
 - Slender-rod inertia approximation per link; refine if needed.
