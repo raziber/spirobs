@@ -28,6 +28,31 @@ LINK_MASSES        = 0.030 * _g**3                    # kg (volume ~ gamma^3)
 LINK_COM_OFFSETS   = LINK_LENGTHS / 2                 # m along link from proximal joint
 LINK_INERTIAS      = LINK_MASSES * LINK_LENGTHS**2 / 12   # slender-rod approx
 SPRING_STIFFNESS   = 0.20  * _g**3                    # N*m/rad per joint
+
+# Visual rigid-body outline for each link. Points are ordered around the
+# polygon in each link's local frame, where +s is along the link and +e is
+# perpendicular to the left cable side.
+#
+# LINK_SHAPE_COORDS = "normalized":
+#   point[:, 0] is s / LINK_LENGTHS[i]
+#   point[:, 1] is e / LINK_SHAPE_HALF_WIDTHS[i]
+# LINK_SHAPE_COORDS = "meters":
+#   points are literal (s, e) local coordinates in meters. In this mode you can
+#   provide either one shared (P, 2) polygon or a per-link (N_LINKS, P, 2) array.
+# LINK_SHAPE_COORDS = "proximal_meters":
+#   points are literal (s, e) local coordinates for the proximal link, then
+#   scaled per link by LINK_SHAPE_SCALES.
+LINK_SHAPE_COORDS = "proximal_meters"
+LINK_SHAPE_SCALES = _g
+LINK_SHAPE_HALF_WIDTHS = 0.5 * 0.018 * _g             # m, visual half-width per link
+LINK_SHAPE_POINTS = np.array([
+    [0.00, 0.00],
+    [0.0175, -0.03835],
+    [0.03944, -0.0366],
+    [0.04295, 0.00],
+    [0.03944, 0.0366],
+    [0.0175, 0.03835],
+], dtype=float)
 # Cable spacing: left/right cables sit symmetrically at ±e from the link axis,
 # so the full cable-to-cable distance is 2*e. Set the end values and linearly
 # interpolate along the chain's arc length (not link index, which would

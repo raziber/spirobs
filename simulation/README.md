@@ -24,6 +24,10 @@ mild Rayleigh damping.
 - Geometric scaling is controlled by `gamma`: link length, width, and leaf
   thickness all multiply by `gamma` per link, so mass scales as `gamma^3` and
   joint stiffness `k_i = E b_i h_i^3 / (12 L_{s,i})` also scales as `gamma^3`.
+- Link outlines are configured in `config.py` with `LINK_SHAPE_POINTS`. The
+  default uses proximal-link meter coordinates and scales them by
+  `LINK_SHAPE_SCALES = _g`. Use `"meters"` for literal unscaled vertices, or
+  `"normalized"` for `(s / link_length, e / half_width)` coordinates.
 
 ## Equations of motion
 

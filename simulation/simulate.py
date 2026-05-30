@@ -47,6 +47,7 @@ import jax.numpy as jnp
 import matplotlib
 import matplotlib.pyplot as plt
 import matplotlib.animation as animation
+from matplotlib.patches import Polygon
 from scipy.integrate import solve_ivp
 finish_step(
     "Import dependencies",
@@ -58,6 +59,7 @@ from model import (
     RobotParams,
     chain_polyline,
     cable_polyline,
+    link_frames,
     make_rhs,
     make_rhs_jax,
     make_rhs_np,
@@ -348,6 +350,79 @@ def run_scipy(
     return sol
 
 
+def _per_link_float_array(value, n: int, name: str) -> np.ndarray:
+    arr = np.asarray(value, dtype=float)
+    if arr.ndim == 0:
+        return np.full(n, float(arr))
+    if arr.shape == (n,):
+        return arr
+    raise ValueError(f"{name} must be a scalar or an array with shape ({n},)")
+
+
+def _link_shape_vertices_local(params: RobotParams) -> np.ndarray:
+    """Return per-link polygon vertices in local (s, e) coordinates."""
+    points = np.asarray(config.LINK_SHAPE_POINTS, dtype=float)
+    if points.ndim == 2 and points.shape[1] == 2:
+        points = np.broadcast_to(points[None, :, :], (params.n, points.shape[0], 2))
+    elif points.ndim == 3 and points.shape[0] == params.n and points.shape[2] == 2:
+        pass
+    else:
+        raise ValueError(
+            "LINK_SHAPE_POINTS must have shape (P, 2) or "
+            f"({params.n}, P, 2)"
+        )
+
+    points = np.array(points, dtype=float, copy=True)
+    coord_mode = getattr(config, 'LINK_SHAPE_COORDS', 'normalized')
+    if coord_mode == 'meters':
+        return points
+    if coord_mode == 'proximal_meters':
+        scales = _per_link_float_array(
+            getattr(
+                config,
+                'LINK_SHAPE_SCALES',
+                np.asarray(params.L, dtype=float) / float(params.L[0]),
+            ),
+            params.n,
+            'LINK_SHAPE_SCALES',
+        )
+        return points * scales[:, None, None]
+    if coord_mode != 'normalized':
+        raise ValueError(
+            'LINK_SHAPE_COORDS must be "normalized", "meters", '
+            'or "proximal_meters"'
+        )
+
+    lengths = np.asarray(params.L, dtype=float)
+    half_widths = _per_link_float_array(
+        getattr(config, 'LINK_SHAPE_HALF_WIDTHS', config.CABLE_ECCENTRICITY),
+        params.n,
+        'LINK_SHAPE_HALF_WIDTHS',
+    )
+
+    local = np.empty_like(points)
+    local[:, :, 0] = points[:, :, 0] * lengths[:, None]
+    local[:, :, 1] = points[:, :, 1] * half_widths[:, None]
+    return local
+
+
+def _link_shape_vertices_world(
+    theta: jnp.ndarray,
+    params: RobotParams,
+    local_vertices: np.ndarray,
+) -> np.ndarray:
+    ox, oy, phi = link_frames(theta, params)
+    ox = np.asarray(ox, dtype=float)[:, None]
+    oy = np.asarray(oy, dtype=float)[:, None]
+    cphi = np.cos(np.asarray(phi, dtype=float))[:, None]
+    sphi = np.sin(np.asarray(phi, dtype=float))[:, None]
+    s = local_vertices[:, :, 0]
+    e = local_vertices[:, :, 1]
+    x = ox + s * cphi - e * sphi
+    y = oy + s * sphi + e * cphi
+    return np.stack([x, y], axis=2)
+
+
 def _build_figure(params: RobotParams, sol):
     n = params.n
     total_L = float(jnp.sum(params.L))
@@ -363,6 +438,7 @@ def _build_figure(params: RobotParams, sol):
     ])
     marker_diameters = 2.0 + 4.5 * point_lengths / link_lengths[0]
     joint_marker_sizes = marker_diameters ** 2
+    link_shape_local = _link_shape_vertices_local(params)
 
     fig, (ax, ax2) = plt.subplots(2, 1, figsize=(9, 7), height_ratios=[3, 1])
     ax.set_aspect('equal')
@@ -370,6 +446,20 @@ def _build_figure(params: RobotParams, sol):
     ax.set_ylim(-0.6 * total_L, 0.6 * total_L)
     ax.grid(True, alpha=0.3)
     ax.set_title('Tendon-driven chain')
+
+    link_shape_patches = []
+    for i in range(n):
+        patch = Polygon(
+            link_shape_local[i],
+            closed=True,
+            facecolor=chain_color,
+            edgecolor=chain_color,
+            linewidth=0.9,
+            alpha=0.22,
+            zorder=2,
+        )
+        ax.add_patch(patch)
+        link_shape_patches.append(patch)
 
     chain_line, = ax.plot([], [], '-', lw=3.5, color=chain_color, zorder=3)
     joint_markers = ax.scatter(
@@ -404,8 +494,11 @@ def _build_figure(params: RobotParams, sol):
     def set_frame(i):
         theta = jnp.asarray(sol.y[:n, i])
         chain = np.asarray(chain_polyline(theta, params))
+        link_shapes = _link_shape_vertices_world(theta, params, link_shape_local)
         cL = np.asarray(cable_polyline(theta, params.routing_left, params))
         cR = np.asarray(cable_polyline(theta, params.routing_right, params))
+        for patch, vertices in zip(link_shape_patches, link_shapes):
+            patch.set_xy(vertices)
         chain_line.set_data(chain[:, 0], chain[:, 1])
         joint_markers.set_offsets(chain)
         cable_L_line.set_data(cL[:, 0], cL[:, 1])
@@ -415,7 +508,10 @@ def _build_figure(params: RobotParams, sol):
         tr = float(tension_schedule_right(jnp.asarray(t)))
         time_text.set_text(f't = {t:5.2f} s\nT_L = {tl:4.2f} N\nT_R = {tr:4.2f} N')
         cursor.set_xdata([t, t])
-        return chain_line, joint_markers, cable_L_line, cable_R_line, time_text, cursor
+        return (
+            *link_shape_patches,
+            chain_line, joint_markers, cable_L_line, cable_R_line, time_text, cursor,
+        )
 
     return fig, set_frame
 
