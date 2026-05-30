@@ -10,7 +10,7 @@ mild Rayleigh damping.
 - `model.py` — kinematics, mass matrix, Coriolis, cable geometry, RHS factory.
   All pure functions, JAX-traceable; cable torques and Coriolis come from
   autodiff so changing routing or geometry doesn't require re-deriving anything.
-- `simulate.py` — default 5-link parameter set, tension schedule, integration
+- `simulate.py` — configured parameter set, tension schedule, integration
   via `scipy.integrate.solve_ivp` (`method='Radau'`), and matplotlib animation.
 - `requirements.txt` — `jax`, `numpy`, `scipy`, `matplotlib`.
 
@@ -33,7 +33,7 @@ mild Rayleigh damping.
 `h` is the Coriolis/centrifugal bias from the Lagrangian (computed via
 `jax.jacfwd` on the mass matrix). Cable torques fall out of virtual work by
 autodiff of the cable length. Hard stops are a quadratic penalty with
-`k_stop ~ 200 * max(k_spring)`.
+`k_stop = LIMIT_PENALTY_RATIO * k_spring`.
 
 ## Running
 
@@ -42,8 +42,10 @@ pip install -r requirements.txt
 python simulate.py
 ```
 
-First run is slow because JAX has to JIT the RHS and its Jacobian; subsequent
-trajectories with the same `n` are fast.
+The default run saves `simulation.gif` and does not save PNG snapshots. Use
+`--show` to also open an interactive matplotlib window, or `--no-gif` to skip
+GIF output. The default solver path is pure NumPy + SciPy; JAX-backed paths are
+available with `--diffrax` or `--scipy-jax`.
 
 ## Build-up checks (do these before trusting the full sim)
 

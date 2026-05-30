@@ -288,6 +288,61 @@ def _cable_torque_np(theta, T, routing, ox, oy, cphi, sphi):
     return -T * dL_dtheta
 
 
+def make_static_residual_np(
+    params: RobotParams,
+    tension_left: Callable[[float], float],
+    tension_right: Callable[[float], float],
+    limit_smoothing: float = 1e-2,
+):
+    """Static torque residual r(theta, t). Zero == equilibrium pose.
+
+    For a heavily overdamped chain (per-joint damping ratio >> 1) the inertia
+    term is irrelevant on the timescale of the tension schedule: at each t,
+    theta(t) is just the root of `K theta + tau_limit + tau_cable = 0`. This
+    is what `run_static` solves instead of integrating an ODE.
+    """
+    n = params.n
+    delta = limit_smoothing
+    L = np.asarray(params.L)
+    k_spring = np.asarray(params.k_spring)
+    theta_rest = np.asarray(params.theta_rest)
+    theta_min = np.asarray(params.theta_min)
+    theta_max = np.asarray(params.theta_max)
+    k_stop = np.asarray(params.k_stop)
+    routing_L = np.asarray(params.routing_left)
+    routing_R = np.asarray(params.routing_right)
+
+    def smooth_max(x):
+        return 0.5 * (x + np.sqrt(x * x + delta * delta))
+
+    def residual(theta, t):
+        T_L = float(tension_left(t))
+        T_R = float(tension_right(t))
+
+        phi = np.cumsum(theta)
+        cphi = np.cos(phi)
+        sphi = np.sin(phi)
+        dx = L * cphi
+        dy = L * sphi
+        ox = np.empty(n)
+        oy = np.empty(n)
+        ox[0] = 0.0
+        oy[0] = 0.0
+        if n > 1:
+            ox[1:] = np.cumsum(dx)[:-1]
+            oy[1:] = np.cumsum(dy)[:-1]
+
+        over = smooth_max(theta - theta_max)
+        under = -smooth_max(-(theta - theta_min))
+        tau_limit = -k_stop * (over + under)
+        tau_spring = -k_spring * (theta - theta_rest)
+        tau_cable_L = _cable_torque_np(theta, T_L, routing_L, ox, oy, cphi, sphi)
+        tau_cable_R = _cable_torque_np(theta, T_R, routing_R, ox, oy, cphi, sphi)
+        return tau_spring + tau_limit + tau_cable_L + tau_cable_R
+
+    return residual
+
+
 def make_rhs_np(
     params: RobotParams,
     tension_left: Callable[[float], float],

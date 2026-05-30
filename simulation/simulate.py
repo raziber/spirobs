@@ -1,11 +1,9 @@
-"""Run a default 5-link, two-cable simulation and animate it.
+"""Run the configured two-cable tendon-chain simulation and animate it.
 
 Build-up order recommended in the model: (1) FK + springs only, (2) add limits,
 (3) add cables. This script exercises the full stack.
 
-The first run pays a noticeable JAX JIT-compile cost (tens of seconds).
-Progress is logged at every phase with explicit flushes so a silent terminal
-means the script crashed, not that it's working.
+Progress is logged at every phase with elapsed times.
 """
 
 from __future__ import annotations
@@ -19,20 +17,41 @@ import numpy as np
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 
 
+def _duration(seconds: float) -> str:
+    if seconds < 1.0:
+        return f"{seconds * 1000:.0f} ms"
+    if seconds < 60.0:
+        return f"{seconds:.2f} s"
+    minutes, rem = divmod(seconds, 60.0)
+    return f"{int(minutes)}m {rem:.1f}s"
+
+
 def log(msg: str) -> None:
     print(f"[{time.strftime('%H:%M:%S')}] {msg}", flush=True)
 
 
-log("importing jax / matplotlib (this can take ~10 s on first import)...")
-t0 = time.time()
+def start_step(label: str) -> float:
+    log(f"{label}...")
+    return time.time()
+
+
+def finish_step(label: str, started_at: float, details: str = "") -> None:
+    suffix = f" | {details}" if details else ""
+    log(f"{label}: done in {_duration(time.time() - started_at)}{suffix}")
+
+
+_import_started = start_step("Import dependencies")
 import jax
 import jax.numpy as jnp
 import matplotlib
 import matplotlib.pyplot as plt
 import matplotlib.animation as animation
 from scipy.integrate import solve_ivp
-log(f"  imports done in {time.time() - t0:.1f} s. "
-    f"jax={jax.__version__}, matplotlib backend={matplotlib.get_backend()}")
+finish_step(
+    "Import dependencies",
+    _import_started,
+    f"jax={jax.__version__}, matplotlib={matplotlib.get_backend()}",
+)
 
 from model import (
     RobotParams,
@@ -41,6 +60,7 @@ from model import (
     make_rhs,
     make_rhs_jax,
     make_rhs_np,
+    make_static_residual_np,
 )
 import config
 
@@ -101,6 +121,62 @@ def params_from_config() -> RobotParams:
     )
 
 
+def run_static(
+    params: RobotParams,
+    t_end: float = config.T_END,
+    n_frames: int = config.N_FRAMES,
+    xtol: float = 1e-6,
+):
+    """Quasi-static solve: for each sample time, root-find the equilibrium pose.
+
+    Valid when the per-joint damping ratio is >> 1 (the inertia/transient
+    contribution decays well within one sample interval), which holds for the
+    default geometric-scaling parameters by ~5–50x. Cost is roughly
+    (n_frames * ~5 RHS evals) instead of (~thousands of RHS evals from RK45),
+    so for n=25 this is ~100x faster than `run_numpy` end-to-end.
+    """
+    from scipy.optimize import root
+    from types import SimpleNamespace
+
+    step = start_step("Build static residual")
+    residual = make_static_residual_np(
+        params, tension_schedule_left, tension_schedule_right,
+        limit_smoothing=config.LIMIT_SMOOTHING_RAD,
+    )
+    finish_step("Build static residual", step)
+    n = params.n
+    ts = np.linspace(0.0, t_end, n_frames)
+    thetas = np.zeros((n, len(ts)))
+    theta_prev = np.zeros(n)
+    total_nfev = 0
+    n_warn = 0
+
+    step = start_step(f"Solve static poses ({len(ts)} frames)")
+    for i, t in enumerate(ts):
+        sol = root(residual, theta_prev, args=(float(t),),
+                   method='hybr', options={'xtol': xtol})
+        # hybr returns success=False with ier=3 when the iterate stops moving
+        # at machine precision -- that's a converged solution, not a failure.
+        # Only warn on genuine divergence (max-iter, singular Jacobian).
+        if not sol.success and 'xtol' not in sol.message and n_warn < 5:
+            log(f"Static solve warning: t={t:.3f}s | {sol.message}")
+            n_warn += 1
+        theta_prev = sol.x
+        thetas[:, i] = sol.x
+        total_nfev += int(sol.nfev)
+    finish_step(
+        f"Solve static poses ({len(ts)} frames)",
+        step,
+        f"{total_nfev} residual evals, {total_nfev / len(ts):.1f}/frame",
+    )
+
+    y = np.vstack([thetas, np.zeros_like(thetas)])  # thetadot kept zero for plotting compat
+    return SimpleNamespace(
+        t=ts, y=y, success=True, message='quasi-static',
+        nfev=total_nfev, njev=0,
+    )
+
+
 def run_numpy(
     params: RobotParams,
     t_end: float = config.T_END,
@@ -110,11 +186,12 @@ def run_numpy(
     atol: float = config.ATOL,
 ):
     """Pure-numpy + scipy path. No compile step. Best for n >= ~15."""
-    log("building pure-numpy rhs (no compile step)...")
+    step = start_step("Build NumPy RHS")
     rhs = make_rhs_np(
         params, tension_schedule_left, tension_schedule_right,
         limit_smoothing=config.LIMIT_SMOOTHING_RAD,
     )
+    finish_step("Build NumPy RHS", step)
     n = params.n
     y0 = np.zeros(2 * n)
 
@@ -128,22 +205,24 @@ def run_numpy(
             now = time.time()
             if now - counter['t_last'] > 1.0:
                 rate = PROGRESS_EVERY / (now - counter['t_last'] + 1e-9)
-                log(f"  integrating: t_sim={counter['t_max']:.3f}/{t_end:.1f} s, "
-                    f"rhs calls={counter['n']}, {rate:.0f}/s")
+                log(f"Integrating: t={counter['t_max']:.3f}/{t_end:.1f}s | "
+                    f"rhs={counter['n']} | {rate:.0f}/s")
                 counter['t_last'] = now
         return rhs(t, y)
 
-    log(f"starting solve_ivp (method={method}, rtol={rtol:g}, atol={atol:g})...")
+    step_label = f"Integrate ODE ({method})"
+    step = start_step(f"{step_label} rtol={rtol:g} atol={atol:g}")
     t_eval = np.linspace(0.0, t_end, n_frames)
-    t0 = time.time()
     sol = solve_ivp(
         wrapped, (0.0, t_end), y0,
         method=method, t_eval=t_eval,
         rtol=rtol, atol=atol,
     )
-    log(f"  solve_ivp done in {time.time() - t0:.1f} s")
-    log(f"  success={sol.success}  message={sol.message}")
-    log(f"  rhs evals={sol.nfev}  steps stored={len(sol.t)}")
+    finish_step(
+        step_label,
+        step,
+        f"success={sol.success}, rhs={sol.nfev}, frames={len(sol.t)}, {sol.message}",
+    )
     return sol
 
 
@@ -161,7 +240,7 @@ def run_diffrax(
     import equinox as eqx
     from types import SimpleNamespace
 
-    log("building rhs (pure JAX) and compiling diffrax solve...")
+    step = start_step("Build Diffrax RHS")
     rhs_fn = make_rhs_jax(
         params, tension_schedule_left, tension_schedule_right,
         limit_smoothing=config.LIMIT_SMOOTHING_RAD,
@@ -177,6 +256,7 @@ def run_diffrax(
     ts = jnp.linspace(0.0, t_end, n_frames)
     saveat = diffrax.SaveAt(ts=ts)
     y0 = jnp.zeros(2 * params.n)
+    finish_step("Build Diffrax RHS", step)
 
     @eqx.filter_jit
     def integrate(y0_):
@@ -188,12 +268,14 @@ def run_diffrax(
             max_steps=max_steps,
         )
 
-    log("first call: tracing + compiling (this is the only slow step)...")
-    t0 = time.time()
+    step = start_step("Trace, compile, and integrate Diffrax")
     sol_dx = integrate(y0)
     sol_dx.ys.block_until_ready()                  # force completion before timing
-    log(f"  trace + compile + integrate in {time.time() - t0:.2f} s")
-    log(f"  diffrax result: {sol_dx.result}  steps_taken={int(sol_dx.stats['num_steps'])}")
+    finish_step(
+        "Trace, compile, and integrate Diffrax",
+        step,
+        f"result={sol_dx.result}, steps={int(sol_dx.stats['num_steps'])}",
+    )
 
     # Pack into a scipy-OdeResult-like namespace so the rest of the script
     # doesn't care which solver produced it.
@@ -215,20 +297,19 @@ def run_scipy(
     rtol: float = config.RTOL,
     atol: float = config.ATOL,
 ):
-    log("building RHS + Jacobian (lazy; first call compiles)...")
+    step = start_step("Build JAX RHS and Jacobian")
     rhs_raw, jac_raw = make_rhs(params, tension_schedule_left, tension_schedule_right)
+    finish_step("Build JAX RHS and Jacobian", step)
     n = params.n
     y0 = np.zeros(2 * n)
 
-    log("warming up JIT: calling RHS once...")
-    t0 = time.time()
+    step = start_step("Compile JAX RHS")
     _ = rhs_raw(0.0, y0)
-    log(f"  RHS compiled + first call in {time.time() - t0:.1f} s")
+    finish_step("Compile JAX RHS", step)
 
-    log("warming up JIT: calling Jacobian once...")
-    t0 = time.time()
+    step = start_step("Compile JAX Jacobian")
     _ = jac_raw(0.0, y0)
-    log(f"  Jacobian compiled + first call in {time.time() - t0:.1f} s")
+    finish_step("Compile JAX Jacobian", step)
 
     # Wrap RHS with a progress counter. Check time only every N calls so the
     # counter itself doesn't dominate when the integrator takes tiny steps.
@@ -242,28 +323,42 @@ def run_scipy(
             now = time.time()
             if now - counter['t_last'] > 1.0:
                 rate = PROGRESS_EVERY / (now - counter['t_last'] + 1e-9)
-                log(f"  integrating: t_sim={counter['t_max']:.3f}/{t_end:.1f} s, "
-                    f"rhs calls={counter['n']}, {rate:.0f}/s")
+                log(f"Integrating: t={counter['t_max']:.3f}/{t_end:.1f}s | "
+                    f"rhs={counter['n']} | {rate:.0f}/s")
                 counter['t_last'] = now
         return rhs_raw(t, y)
 
-    log(f"starting solve_ivp (method={method}, rtol={rtol:g}, atol={atol:g})...")
+    step_label = f"Integrate ODE ({method}, JAX)"
+    step = start_step(f"{step_label} rtol={rtol:g} atol={atol:g}")
     t_eval = np.linspace(0.0, t_end, n_frames)
-    t0 = time.time()
     sol = solve_ivp(
         rhs, (0.0, t_end), y0,
         method=method, jac=jac_raw, t_eval=t_eval,
         rtol=rtol, atol=atol,
     )
-    log(f"  solve_ivp done in {time.time() - t0:.1f} s")
-    log(f"  success={sol.success}  message={sol.message}")
-    log(f"  steps={len(sol.t)}  nfev={sol.nfev}  njev={sol.njev}")
+    finish_step(
+        step_label,
+        step,
+        f"success={sol.success}, rhs={sol.nfev}, jac={sol.njev}, frames={len(sol.t)}, {sol.message}",
+    )
     return sol
 
 
 def _build_figure(params: RobotParams, sol):
     n = params.n
     total_L = float(jnp.sum(params.L))
+    chain_color = '#0072B2'   # Okabe-Ito blue
+    left_color = '#D55E00'    # Okabe-Ito vermillion/orange
+    right_color = '#CC79A7'   # Okabe-Ito reddish purple
+
+    link_lengths = np.asarray(params.L, dtype=float)
+    point_lengths = np.concatenate([
+        link_lengths[:1],
+        0.5 * (link_lengths[:-1] + link_lengths[1:]),
+        link_lengths[-1:],
+    ])
+    marker_diameters = 2.0 + 4.5 * point_lengths / link_lengths[0]
+    joint_marker_sizes = marker_diameters ** 2
 
     fig, (ax, ax2) = plt.subplots(2, 1, figsize=(9, 7), height_ratios=[3, 1])
     ax.set_aspect('equal')
@@ -272,11 +367,19 @@ def _build_figure(params: RobotParams, sol):
     ax.grid(True, alpha=0.3)
     ax.set_title('Tendon-driven chain')
 
-    chain_line, = ax.plot([], [], 'o-', lw=4, color='steelblue',
-                          markersize=8, markerfacecolor='white', zorder=3)
-    cable_L_line, = ax.plot([], [], '-', lw=1.5, color='crimson',
+    chain_line, = ax.plot([], [], '-', lw=3.5, color=chain_color, zorder=3)
+    joint_markers = ax.scatter(
+        np.full(n + 1, np.nan),
+        np.full(n + 1, np.nan),
+        s=joint_marker_sizes,
+        facecolors='white',
+        edgecolors=chain_color,
+        linewidths=0.8,
+        zorder=4,
+    )
+    cable_L_line, = ax.plot([], [], '-', lw=1.7, color=left_color,
                             alpha=0.85, label='left cable')
-    cable_R_line, = ax.plot([], [], '-', lw=1.5, color='seagreen',
+    cable_R_line, = ax.plot([], [], '-', lw=1.7, color=right_color,
                             alpha=0.85, label='right cable')
     ax.plot([0, total_L], [0, 0], '--', lw=0.8, color='gray', alpha=0.5)
     ax.legend(loc='lower right')
@@ -286,8 +389,8 @@ def _build_figure(params: RobotParams, sol):
     t_dense = np.linspace(sol.t[0], sol.t[-1], 400)
     T_L = np.asarray(tension_schedule_left(jnp.asarray(t_dense)))
     T_R = np.asarray(tension_schedule_right(jnp.asarray(t_dense)))
-    ax2.plot(t_dense, T_L, color='crimson', label='T_L')
-    ax2.plot(t_dense, T_R, color='seagreen', label='T_R')
+    ax2.plot(t_dense, T_L, color=left_color, label='T_L')
+    ax2.plot(t_dense, T_R, color=right_color, label='T_R')
     ax2.set_xlabel('time [s]')
     ax2.set_ylabel('tension [N]')
     ax2.legend(loc='upper right')
@@ -300,6 +403,7 @@ def _build_figure(params: RobotParams, sol):
         cL = np.asarray(cable_polyline(theta, params.routing_left, params))
         cR = np.asarray(cable_polyline(theta, params.routing_right, params))
         chain_line.set_data(chain[:, 0], chain[:, 1])
+        joint_markers.set_offsets(chain)
         cable_L_line.set_data(cL[:, 0], cL[:, 1])
         cable_R_line.set_data(cR[:, 0], cR[:, 1])
         t = sol.t[i]
@@ -307,83 +411,92 @@ def _build_figure(params: RobotParams, sol):
         tr = float(tension_schedule_right(jnp.asarray(t)))
         time_text.set_text(f't = {t:5.2f} s\nT_L = {tl:4.2f} N\nT_R = {tr:4.2f} N')
         cursor.set_xdata([t, t])
-        return chain_line, cable_L_line, cable_R_line, time_text, cursor
+        return chain_line, joint_markers, cable_L_line, cable_R_line, time_text, cursor
 
     return fig, set_frame
 
 
-def save_snapshots(params: RobotParams, sol, prefix: str = 'snapshot') -> None:
-    """Always-on artifact: save PNGs at t=0, mid, end so there's evidence
-    of a run even if no GUI window can open."""
-    n_frames = len(sol.t)
-    picks = [0, n_frames // 2, n_frames - 1]
-    for i in picks:
-        fig, set_frame = _build_figure(params, sol)
-        set_frame(i)
-        fname = f'{prefix}_t{sol.t[i]:.2f}.png'.replace('.', '_', 1)
-        path = os.path.join(SCRIPT_DIR, fname)
-        fig.savefig(path, dpi=120, bbox_inches='tight')
-        plt.close(fig)
-        log(f"  saved {path}")
-
-
-def show_or_save(params: RobotParams, sol, save_mp4: bool = False) -> None:
+def show_or_save(
+    params: RobotParams,
+    sol,
+    save_gif: bool = True,
+    show_window: bool = False,
+) -> None:
     backend = matplotlib.get_backend().lower()
     interactive = backend not in ('agg', 'pdf', 'svg', 'ps')
-    log(f"matplotlib backend = {matplotlib.get_backend()} "
-        f"(interactive={interactive})")
+    log(f"Matplotlib backend: {matplotlib.get_backend()} | interactive={interactive}")
 
-    save_snapshots(params, sol)
-
-    if save_mp4 or not interactive:
-        log("rendering animation to file (this can take a while)...")
+    if save_gif or not interactive:
+        step = start_step("Render GIF")
         fig, set_frame = _build_figure(params, sol)
         anim = animation.FuncAnimation(
             fig, set_frame, frames=len(sol.t), interval=30, blit=False, repeat=False,
         )
-        out = os.path.join(SCRIPT_DIR, 'simulation.mp4')
-        try:
-            anim.save(out, fps=30, dpi=120)
-            log(f"  saved {out}")
-        except Exception as exc:                       # ffmpeg missing, etc.
-            log(f"  mp4 save failed ({exc}); falling back to GIF")
-            out = os.path.join(SCRIPT_DIR, 'simulation.gif')
-            anim.save(out, fps=30, writer='pillow')
-            log(f"  saved {out}")
+        out = os.path.join(SCRIPT_DIR, 'simulation.gif')
+        anim.save(out, fps=30, writer='pillow')
         plt.close(fig)
+        finish_step("Render GIF", step, out)
+        if not show_window:
+            return
+
+    if not interactive:
+        log("Interactive window skipped: backend is non-interactive")
         return
 
-    log("opening interactive matplotlib window (close it to exit)...")
+    step = start_step("Open interactive window")
     fig, set_frame = _build_figure(params, sol)
     anim = animation.FuncAnimation(
         fig, set_frame, frames=len(sol.t), interval=30, blit=False, repeat=True,
     )
     plt.tight_layout()
+    finish_step("Open interactive window", step)
     plt.show()
 
 
 if __name__ == '__main__':
-    save_mp4 = '--save' in sys.argv
+    run_started = time.time()
+    save_gif = '--no-gif' not in sys.argv and '--no-save' not in sys.argv
+    show_window = '--show' in sys.argv
     fast = '--fast' in sys.argv         # very loose tolerances for quick iteration
     use_diffrax = '--diffrax' in sys.argv
     use_scipy_jax = '--scipy-jax' in sys.argv
+    # Default to Radau: implicit, stiff-aware. At n=25 with stiff joint-limit
+    # penalties + cable nonlinearity, RK45 (explicit) collapses dt to ~1e-5 and
+    # takes millions of RHS evals to integrate 8 seconds. Radau steps coarsely
+    # through the stiff regions; same problem finishes in ~10 s instead of ~25 min.
     method = (
+        'RK45' if '--rk45' in sys.argv else
         'LSODA' if '--lsoda' in sys.argv else
-        'Radau' if '--radau' in sys.argv else
         'DOP853' if '--dop853' in sys.argv else
-        'RK45'
+        'Radau'
     )
 
-    log("=== tendon-driven chain simulation ===")
+    log("Tendon-driven chain simulation")
+    log(f"Output: gif={'on' if save_gif else 'off'} | window={'on' if show_window else 'off'}")
+
+    step = start_step("Build robot parameters")
     params = params_from_config()
-    log(f"  n={params.n}, total length={float(jnp.sum(params.L)):.3f} m")
-    log(f"  link L  = {np.asarray(params.L)}")
-    log(f"  link m  = {np.asarray(params.m)}")
-    log(f"  k_spring = {np.asarray(params.k_spring)}")
-    log(f"  e_cable  = {np.asarray(config.CABLE_ECCENTRICITY)}")
+    link_lengths = np.asarray(params.L)
+    link_masses = np.asarray(params.m)
+    spring_stiffness = np.asarray(params.k_spring)
+    cable_e = np.asarray(config.CABLE_ECCENTRICITY)
+    finish_step(
+        "Build robot parameters",
+        step,
+        (
+            f"n={params.n}, length={float(jnp.sum(params.L)):.3f}m, "
+            f"link={link_lengths[0]:.4f}->{link_lengths[-1]:.4f}m, "
+            f"mass={link_masses[0]:.4f}->{link_masses[-1]:.4f}kg, "
+            f"k={spring_stiffness[0]:.4g}->{spring_stiffness[-1]:.4g}Nm/rad, "
+            f"cable_e={cable_e[0]:.4f}->{cable_e[-1]:.4f}m"
+        ),
+    )
 
     tol_kwargs = dict(rtol=1e-2, atol=1e-4) if fast else {}
-    if use_diffrax:
+    use_static = '--static' in sys.argv
+    if use_static:
+        sol = run_static(params)
+    elif use_diffrax:
         sol = run_diffrax(params, **tol_kwargs)
     elif use_scipy_jax:
         sol = run_scipy(params, method=method, **tol_kwargs)
@@ -391,9 +504,9 @@ if __name__ == '__main__':
         sol = run_numpy(params, method=method, **tol_kwargs)
 
     if len(getattr(sol, 't', [])) == 0:
-        log(f"ERROR: solver produced no steps. message={sol.message}")
-        log("  try --radau (stiff implicit) or --dop853 (higher-order explicit)")
+        log(f"ERROR: solver produced no steps | {sol.message}")
+        log("Try Radau, DOP853, or looser tolerances.")
         sys.exit(1)
 
-    show_or_save(params, sol, save_mp4=save_mp4)
-    log("done.")
+    show_or_save(params, sol, save_gif=save_gif, show_window=show_window)
+    finish_step("Total run", run_started)

@@ -4,3 +4,4 @@ diffrax
 numpy
 scipy
 matplotlib
+pillow

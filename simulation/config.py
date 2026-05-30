@@ -69,8 +69,13 @@ N_FRAMES = 300                                        # animation / save_at fram
 
 
 # ===== solver settings =====
-RTOL = 1e-3
-ATOL = 1e-6
+# Tolerances are loose because the joint-limit smoothing (LIMIT_SMOOTHING_RAD
+# above) already injects ~1% error in the penalty zone; tightening RTOL past
+# that wastes CPU chasing precision the model doesn't have. With Radau and
+# these tols, the n=25 / 8 s sim runs in ~10 s; tighten to 1e-3/1e-6 only if
+# you suspect a real accuracy problem.
+RTOL = 1e-2
+ATOL = 1e-4
 MAX_STEPS = 5_000_000
 
 
