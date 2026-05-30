@@ -100,7 +100,7 @@ N_FRAMES = 300                                        # animation / save_at fram
 OBJECT_ENABLED = True
 OBJECT_RADIUS = 0.015                                 # m
 OBJECT_MASS = 0.055                                   # kg
-OBJECT_INITIAL_POSITION = np.array([0.3, -0.050])     # m, world x-y
+OBJECT_INITIAL_POSITION = np.array([0.33, -0.050])     # m, world x-y
 OBJECT_INITIAL_VELOCITY = np.array([0.080, 0.000])    # m/s, for friction demo
 
 GRAVITY = 9.81                                        # m/s^2
@@ -128,14 +128,15 @@ MAX_STEPS = 5_000_000
 # T_L, T_R >= 0 (cables can only pull). Add as many phases as you like.
 
 # Phase boundaries for the pack -> reach -> wrap -> grasp actuation profile.
-PACKING_END = 2.0
-REACHING_END = 4.0
-WRAPPING_END = 6.0
+PACKING_END = 1.5
+REACHING_END = 5.5
+WRAPPING_END = 7.0
 GRASPING_END = T_END
 
 F1_HOLD_TENSION = 3.0
 F2_HOLD_TENSION = 4.0
 F2_GRASP_TENSION = 5.0
+F2_PULL_END = 5.0
 
 # Rounded ramp corners avoid derivative jumps in the prescribed input. This
 # keeps the same phase targets as the graph while giving adaptive solvers a
@@ -171,13 +172,13 @@ def tension_left(t):
 
 
 def tension_right(t):
-    """F2: idle during packing, ramp during reaching, hold, then grasp harder."""
+    """F2: idle during packing, ramp slowly, hold, then grasp harder."""
     return jnp.where(
         t < PACKING_END,
         0.0,
         jnp.where(
-            t < REACHING_END,
-            _ramp(t, PACKING_END, REACHING_END, 0.0, F2_HOLD_TENSION),
+            t < F2_PULL_END,
+            _ramp(t, PACKING_END, F2_PULL_END, 0.0, F2_HOLD_TENSION),
             jnp.where(
                 t < WRAPPING_END,
                 F2_HOLD_TENSION,
