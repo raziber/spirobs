@@ -8,10 +8,10 @@ mild Rayleigh damping.
 ## Files
 
 - `model.py` — kinematics, mass matrix, Coriolis, cable geometry, RHS factory.
-  All pure functions, JAX-traceable; cable torques and Coriolis come from
-  autodiff so changing routing or geometry doesn't require re-deriving anything.
+  All pure functions are JAX-traceable; cable torques are assembled from routing
+  segment Jacobians, with optional capstan friction at guide bends.
 - `simulate.py` — configured parameter set, tension schedule, integration
-  via `scipy.integrate.solve_ivp` (`method='Radau'`), and matplotlib animation.
+  via Numba/LSODA by default, and matplotlib animation.
 - `requirements.txt` — `jax`, `diffrax`, `numpy`, `scipy`, `matplotlib`,
   `pillow`, and `numba`.
 
@@ -36,11 +36,13 @@ mild Rayleigh damping.
 ## Equations of motion
 
 `M(theta) thetaddot + h(theta, thetadot) + K (theta - theta_rest) + D thetadot
-+ tau_limit(theta) = -T_L grad L_L(theta) - T_R grad L_R(theta)`
++ tau_limit(theta) = tau_cable_L(theta, T_L) + tau_cable_R(theta, T_R)`
 
 `h` is the Coriolis/centrifugal bias from the Lagrangian (computed via
-`jax.jacfwd` on the mass matrix). Cable torques fall out of virtual work by
-autodiff of the cable length. Hard stops are a quadratic penalty with
+`jax.jacfwd` on the mass matrix). Cable torques come from virtual work on each
+cable segment. `CABLE_LINK_FRICTION_COEFF` attenuates the commanded motor-side
+tension after each guide by the capstan factor `exp(-mu * wrap_angle)`, so
+larger bends transmit less tension downstream. Hard stops are a quadratic penalty with
 `k_stop = LIMIT_PENALTY_RATIO * k_spring`.
 
 ## Running
@@ -50,23 +52,25 @@ pip install -r requirements.txt
 python simulate.py
 ```
 
-The default run saves `simulation.gif` and does not save PNG snapshots. Use
-`--show` to also open an interactive matplotlib window, or `--no-gif` to skip
-GIF output. The default solver path is pure NumPy + SciPy; JAX-backed paths are
-available with `--diffrax` or `--scipy-jax`.
+The default run saves `simulation.gif` and uses the compiled Numba/LSODA path
+for fast calculations. Use `--show` to also open an interactive matplotlib
+window, or `--no-gif` to skip GIF output. The old pure NumPy + SciPy path is
+available with `--numpy`; JAX-backed paths are available with `--diffrax` or
+`--scipy-jax`.
 
-For contact-heavy runs, use the compiled Numba/LSODA path:
+For a quick calculation without rendering:
 
 ```
-python simulate.py --numba --no-gif
+python simulate.py --no-gif
 ```
 
-`--numba` uses the same force model as the default dynamic path, but compiles
-the RHS and routes through `odeint`/LSODA. Explicit solver experiments are still
-available with flags such as `--numba --lsoda`, `--numba --bdf`, or
-`--numba --dop853`. `--jax-fixed` is an experimental compiled RK4 preview path;
-it is intentionally guarded because the default 25-link contact model is stiff
-enough for fixed-step explicit integration to become unstable.
+`--numba` can still be passed explicitly and uses the same force model as the
+other dynamic paths, but compiles the RHS and routes through `odeint`/LSODA.
+Explicit solver experiments are still available with flags such as
+`--numba --lsoda`, `--numba --bdf`, or `--numba --dop853`. `--jax-fixed` is an
+experimental compiled RK4 preview path; it is intentionally guarded because the
+default 25-link contact model is stiff enough for fixed-step explicit
+integration to become unstable.
 
 ## Build-up checks (do these before trusting the full sim)
 
@@ -80,7 +84,8 @@ enough for fixed-step explicit integration to become unstable.
 
 ## Known limitations / next steps
 
-- No cable friction (capstan effect) at routing points.
+- Cable friction is capstan-style tension attenuation only; it does not yet
+  switch direction based on tendon pay-in/pay-out velocity.
 - Cable tension is the input; slack handling is unnecessary because `T >= 0` is
   assumed by the caller.
 - No gravity on the arm; tabletop gravity is only used for cylinder friction.

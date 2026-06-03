@@ -128,6 +128,7 @@ def params_from_config() -> RobotParams:
         k_stop=config.LIMIT_PENALTY_RATIO * k_spring,
         routing_left=routing_left,
         routing_right=routing_right,
+        cable_link_mu=float(config.CABLE_LINK_FRICTION_COEFF),
     )
 
 
@@ -865,14 +866,19 @@ if __name__ == '__main__':
     save_gif = '--no-gif' not in sys.argv and '--no-save' not in sys.argv
     show_window = '--show' in sys.argv
     fast = '--fast' in sys.argv         # very loose tolerances for quick iteration
-    use_numba = '--numba' in sys.argv
     use_diffrax = '--diffrax' in sys.argv
     use_jax_fixed = '--jax-fixed' in sys.argv
     use_scipy_jax = '--scipy-jax' in sys.argv
-    # Default to Radau: implicit, stiff-aware. At n=25 with stiff joint-limit
-    # penalties + cable nonlinearity, RK45 (explicit) collapses dt to ~1e-5 and
-    # takes millions of RHS evals to integrate 8 seconds. Radau steps coarsely
-    # through the stiff regions; same problem finishes in ~10 s instead of ~25 min.
+    use_static = '--static' in sys.argv
+    use_numpy = '--numpy' in sys.argv
+    use_numba = (
+        '--numba' in sys.argv
+        or not any((use_static, use_jax_fixed, use_diffrax, use_scipy_jax, use_numpy))
+    )
+    # Default solve_ivp paths to Radau: implicit, stiff-aware. At n=25 with
+    # stiff joint-limit penalties + cable nonlinearity, RK45 (explicit)
+    # collapses dt to ~1e-5 and takes millions of RHS evals to integrate 8
+    # seconds. Radau steps coarsely through the stiff regions.
     method = (
         'RK45' if '--rk45' in sys.argv else
         'LSODA' if '--lsoda' in sys.argv else
@@ -901,7 +907,8 @@ if __name__ == '__main__':
             f"link={link_lengths[0]:.4f}->{link_lengths[-1]:.4f}m, "
             f"mass={link_masses[0]:.4f}->{link_masses[-1]:.4f}kg, "
             f"k={spring_stiffness[0]:.4g}->{spring_stiffness[-1]:.4g}Nm/rad, "
-            f"cable_e={cable_e[0]:.4f}->{cable_e[-1]:.4f}m"
+            f"cable_e={cable_e[0]:.4f}->{cable_e[-1]:.4f}m, "
+            f"cable_mu={params.cable_link_mu:.2f}"
         ),
     )
     if object_params is not None:
@@ -914,10 +921,9 @@ if __name__ == '__main__':
 
     rtol = 1e-2 if fast else config.RTOL
     atol = 1e-4 if fast else config.ATOL
-    use_static = '--static' in sys.argv
     if use_static:
         if object_params is not None:
-            log("Object dynamics skipped in --static mode; use the default NumPy ODE path for contact.")
+            log("Object dynamics skipped in --static mode; use --numba or --numpy for contact.")
         sol = run_static(params)
     elif use_jax_fixed:
         sol = run_jax_fixed(
@@ -953,7 +959,7 @@ if __name__ == '__main__':
         )
     elif use_scipy_jax:
         if object_params is not None:
-            log("Object dynamics skipped in --scipy-jax mode; use the default NumPy ODE path for contact.")
+            log("Object dynamics skipped in --scipy-jax mode; use --numba or --numpy for contact.")
         sol = run_scipy(params, method=method, rtol=rtol, atol=atol)
     else:
         sol = run_numpy(

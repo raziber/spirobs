@@ -17,8 +17,9 @@ Conventions
   the last row is the cable anchor. A typical tendon-driven finger places one
   guide per link plus an anchor on the tip, so M = n + 2.
 
-All physics functions are pure and JAX-compatible so the cable torques and
-Coriolis terms fall out of autodiff.
+All physics functions are pure and JAX-compatible. Cable torques are assembled
+from segment Jacobians so each segment can carry a different friction-attenuated
+tension.
 """
 
 from __future__ import annotations
@@ -51,6 +52,7 @@ class RobotParams:
     k_stop: jnp.ndarray       # (n,) per-joint hard-stop penalty stiffness
     routing_left: jnp.ndarray   # (M, 3) cable-L routing points (link_idx, s, e)
     routing_right: jnp.ndarray  # (M, 3) cable-R routing points (link_idx, s, e)
+    cable_link_mu: float      # capstan friction coefficient at cable/linkage guides
 
 
 @dataclass(frozen=True)
@@ -133,6 +135,54 @@ def cable_length(theta: jnp.ndarray, routing: jnp.ndarray, params: RobotParams):
     return jnp.sum(jnp.linalg.norm(jnp.diff(pts, axis=0), axis=1))
 
 
+def cable_segment_tensions(theta: jnp.ndarray, T: float, routing: jnp.ndarray, params: RobotParams):
+    """Return the tension carried by each cable segment after guide friction.
+
+    `T` is the commanded motor-side tension at segment 0. At each interior
+    routing point attached to a link, the downstream segment tension is reduced
+    by the capstan factor `exp(-mu * wrap_angle)`.
+    """
+    pts = cable_polyline(theta, routing, params)
+    seg = jnp.diff(pts, axis=0)
+    seg_len = jnp.linalg.norm(seg, axis=1) + 1e-12
+    unit = seg / seg_len[:, None]
+    dot = jnp.sum(unit[:-1] * unit[1:], axis=1)
+    wrap_angles = jnp.arccos(jnp.clip(dot, -1.0, 1.0))
+    guide_mask = routing[1:-1, 0] >= 0.0
+    losses = jnp.where(
+        guide_mask,
+        jnp.exp(-params.cable_link_mu * wrap_angles),
+        1.0,
+    )
+    factors = jnp.concatenate([jnp.ones(1), jnp.cumprod(losses)])
+    return T * factors
+
+
+def cable_torque_jax(theta: jnp.ndarray, T: float, routing: jnp.ndarray, params: RobotParams):
+    """Generalized cable torque with per-segment capstan tension losses."""
+    n = params.n
+    link_idx = routing[:, 0].astype(jnp.int32)
+    pts = cable_polyline(theta, routing, params)
+    px = pts[:, 0]
+    py = pts[:, 1]
+
+    seg = jnp.diff(pts, axis=0)
+    seg_len = jnp.linalg.norm(seg, axis=1) + 1e-12
+    unit = seg / seg_len[:, None]
+    tensions = jax.lax.stop_gradient(cable_segment_tensions(theta, T, routing, params))
+
+    ox, oy, _ = link_frames(theta, params)
+    joint_indices = jnp.arange(n)
+    mask = (link_idx[:, None] >= joint_indices[None, :]) & (link_idx[:, None] >= 0)
+    Jpx = jnp.where(mask, -(py[:, None] - oy[None, :]), 0.0)
+    Jpy = jnp.where(mask, (px[:, None] - ox[None, :]), 0.0)
+    Jvx = jnp.diff(Jpx, axis=0)
+    Jvy = jnp.diff(Jpy, axis=0)
+
+    dL_dtheta = (tensions * unit[:, 0]) @ Jvx + (tensions * unit[:, 1]) @ Jvy
+    return -dL_dtheta
+
+
 # ---------- mass matrix and Coriolis ----------
 
 def mass_matrix(theta: jnp.ndarray, params: RobotParams):
@@ -175,8 +225,6 @@ def make_rhs(
     State y = concat(theta, thetadot), length 2n.
     """
     n = params.n
-    grad_L_left = jax.grad(lambda th: cable_length(th, params.routing_left, params))
-    grad_L_right = jax.grad(lambda th: cable_length(th, params.routing_right, params))
 
     def joint_limit_torque(theta):
         over = jnp.maximum(theta - params.theta_max, 0.0)
@@ -195,8 +243,8 @@ def make_rhs(
             -params.k_spring * (theta - params.theta_rest)        # spring
             - params.damping_alpha * params.k_spring * thetadot   # Rayleigh damping
             + joint_limit_torque(theta)                           # hard stops
-            - T_L * grad_L_left(theta)                            # left cable
-            - T_R * grad_L_right(theta)                           # right cable
+            + cable_torque_jax(theta, T_L, params.routing_left, params)
+            + cable_torque_jax(theta, T_R, params.routing_right, params)
             - h                                                   # Coriolis/centrifugal bias
         )
         thetaddot = jnp.linalg.solve(M, tau)
@@ -234,8 +282,6 @@ def make_rhs_jax(
     slow-moving tendon chain, the Coriolis contribution is negligible.
     """
     n = params.n
-    grad_L_left = jax.grad(lambda th: cable_length(th, params.routing_left, params))
-    grad_L_right = jax.grad(lambda th: cable_length(th, params.routing_right, params))
 
     delta = limit_smoothing
 
@@ -257,8 +303,8 @@ def make_rhs_jax(
             -params.k_spring * (theta - params.theta_rest)
             - params.damping_alpha * params.k_spring * thetadot
             + tau_limit
-            - T_L * grad_L_left(theta)
-            - T_R * grad_L_right(theta)
+            + cable_torque_jax(theta, T_L, params.routing_left, params)
+            + cable_torque_jax(theta, T_R, params.routing_right, params)
         )
         if include_coriolis:
             tau = tau - coriolis_bias(theta, thetadot, params)
@@ -413,8 +459,6 @@ def make_rhs_jax_contact(
     """
     n = params.n
     delta = limit_smoothing
-    grad_L_left = jax.grad(lambda th: cable_length(th, params.routing_left, params))
-    grad_L_right = jax.grad(lambda th: cable_length(th, params.routing_right, params))
     has_object = object_params is not None
     has_link_contact = link_contact is not None
     local_vertices = (
@@ -466,8 +510,8 @@ def make_rhs_jax_contact(
             -params.k_spring * (theta - params.theta_rest)
             - params.damping_alpha * params.k_spring * thetadot
             + tau_limit
-            - T_L * grad_L_left(theta)
-            - T_R * grad_L_right(theta)
+            + cable_torque_jax(theta, T_L, params.routing_left, params)
+            + cable_torque_jax(theta, T_R, params.routing_right, params)
         )
         if include_coriolis:
             tau = tau - coriolis_bias(theta, thetadot, params)
@@ -514,13 +558,13 @@ def make_rhs_jax_contact(
 
 # ---------- pure-numpy rhs (no JAX, no JIT) ----------
 
-def _cable_torque_np(theta, T, routing, ox, oy, cphi, sphi):
+def _cable_torque_np(theta, T, routing, ox, oy, cphi, sphi, cable_link_mu: float = 0.0):
     """Analytic cable torque in pure numpy.
 
     Each routing point's world position has Jacobian wrt theta_i equal to a
     90-deg rotation of (point - joint_i_pivot) if i is upstream of the
-    routing point's link, else zero. Cable-length gradient follows from the
-    chain rule over segments, dotted with the segment unit vector.
+    routing point's link, else zero. Each cable segment uses its local tension;
+    downstream segment tensions are reduced by a capstan factor at guide bends.
     """
     n = len(theta)
     link_idx = routing[:, 0].astype(np.int64)
@@ -543,6 +587,14 @@ def _cable_torque_np(theta, T, routing, ox, oy, cphi, sphi):
     seg_len = np.sqrt(vx * vx + vy * vy) + 1e-12
     ux = vx / seg_len
     uy = vy / seg_len
+    tensions = np.full_like(ux, float(T))
+    if cable_link_mu > 0.0:
+        running_tension = float(T)
+        for seg in range(1, len(tensions)):
+            if routing[seg, 0] >= 0.0:
+                dot = float(np.clip(ux[seg - 1] * ux[seg] + uy[seg - 1] * uy[seg], -1.0, 1.0))
+                running_tension *= float(np.exp(-cable_link_mu * np.arccos(dot)))
+            tensions[seg] = running_tension
 
     joint_indices = np.arange(n)
     mask = (link_idx[:, None] >= joint_indices[None, :]) & (link_idx[:, None] >= 0)
@@ -551,8 +603,8 @@ def _cable_torque_np(theta, T, routing, ox, oy, cphi, sphi):
     Jvx = np.diff(Jpx, axis=0)
     Jvy = np.diff(Jpy, axis=0)
 
-    dL_dtheta = ux @ Jvx + uy @ Jvy
-    return -T * dL_dtheta
+    dL_dtheta = (tensions * ux) @ Jvx + (tensions * uy) @ Jvy
+    return -dL_dtheta
 
 
 def _point_in_polygon(point: np.ndarray, polygon: np.ndarray) -> bool:
@@ -699,11 +751,14 @@ if njit is not None:
 
 
     @njit(cache=True)
-    def _cable_torque_numba(T, routing, ox, oy, cphi, sphi, out):
+    def _cable_torque_numba(T, routing, ox, oy, cphi, sphi, cable_link_mu, out):
         n = ox.shape[0]
         n_pts = routing.shape[0]
         px = np.empty(n_pts)
         py = np.empty(n_pts)
+        ux_arr = np.empty(n_pts - 1)
+        uy_arr = np.empty(n_pts - 1)
+        tensions = np.empty(n_pts - 1)
 
         for p in range(n_pts):
             link_idx = int(routing[p, 0])
@@ -722,14 +777,27 @@ if njit is not None:
             px[p] = base_x + s_off * c - e_off * s
             py[p] = base_y + s_off * s + e_off * c
 
+        running_tension = T
+        for seg in range(n_pts - 1):
+            vx = px[seg + 1] - px[seg]
+            vy = py[seg + 1] - py[seg]
+            seg_len = np.sqrt(vx * vx + vy * vy) + 1e-12
+            ux_arr[seg] = vx / seg_len
+            uy_arr[seg] = vy / seg_len
+            if seg > 0 and cable_link_mu > 0.0 and routing[seg, 0] >= 0.0:
+                dot = ux_arr[seg - 1] * ux_arr[seg] + uy_arr[seg - 1] * uy_arr[seg]
+                if dot < -1.0:
+                    dot = -1.0
+                elif dot > 1.0:
+                    dot = 1.0
+                running_tension *= np.exp(-cable_link_mu * np.arccos(dot))
+            tensions[seg] = running_tension
+
         for j in range(n):
             dL = 0.0
             for seg in range(n_pts - 1):
-                vx = px[seg + 1] - px[seg]
-                vy = py[seg + 1] - py[seg]
-                seg_len = np.sqrt(vx * vx + vy * vy) + 1e-12
-                ux = vx / seg_len
-                uy = vy / seg_len
+                ux = ux_arr[seg]
+                uy = uy_arr[seg]
 
                 link_a = int(routing[seg, 0])
                 link_b = int(routing[seg + 1, 0])
@@ -745,8 +813,8 @@ if njit is not None:
                 else:
                     jax_b = 0.0
                     jay_b = 0.0
-                dL += ux * (jax_b - jax_a) + uy * (jay_b - jay_a)
-            out[j] = -T * dL
+                dL += tensions[seg] * (ux * (jax_b - jax_a) + uy * (jay_b - jay_a))
+            out[j] = -dL
 
 
     @njit(cache=True)
@@ -925,6 +993,7 @@ if njit is not None:
         damping_alpha,
         routing_L,
         routing_R,
+        cable_link_mu,
         has_object,
         object_radius,
         object_mass,
@@ -980,8 +1049,8 @@ if njit is not None:
         tau = np.empty(n)
         cable_L = np.empty(n)
         cable_R = np.empty(n)
-        _cable_torque_numba(T_L, routing_L, ox, oy, cphi, sphi, cable_L)
-        _cable_torque_numba(T_R, routing_R, ox, oy, cphi, sphi, cable_R)
+        _cable_torque_numba(T_L, routing_L, ox, oy, cphi, sphi, cable_link_mu, cable_L)
+        _cable_torque_numba(T_R, routing_R, ox, oy, cphi, sphi, cable_link_mu, cable_R)
         for i in range(n):
             over = _smooth_max_numba(theta[i] - theta_max[i], delta)
             under = -_smooth_max_numba(-(theta[i] - theta_min[i]), delta)
@@ -1060,6 +1129,7 @@ def make_static_residual_np(
     k_stop = np.asarray(params.k_stop)
     routing_L = np.asarray(params.routing_left)
     routing_R = np.asarray(params.routing_right)
+    cable_link_mu = float(params.cable_link_mu)
 
     def smooth_max(x):
         return 0.5 * (x + np.sqrt(x * x + delta * delta))
@@ -1085,8 +1155,8 @@ def make_static_residual_np(
         under = -smooth_max(-(theta - theta_min))
         tau_limit = -k_stop * (over + under)
         tau_spring = -k_spring * (theta - theta_rest)
-        tau_cable_L = _cable_torque_np(theta, T_L, routing_L, ox, oy, cphi, sphi)
-        tau_cable_R = _cable_torque_np(theta, T_R, routing_R, ox, oy, cphi, sphi)
+        tau_cable_L = _cable_torque_np(theta, T_L, routing_L, ox, oy, cphi, sphi, cable_link_mu)
+        tau_cable_R = _cable_torque_np(theta, T_R, routing_R, ox, oy, cphi, sphi, cable_link_mu)
         return tau_spring + tau_limit + tau_cable_L + tau_cable_R
 
     return residual
@@ -1121,6 +1191,7 @@ def make_rhs_np(
     damping_alpha = float(params.damping_alpha)
     routing_L = np.asarray(params.routing_left)
     routing_R = np.asarray(params.routing_right)
+    cable_link_mu = float(params.cable_link_mu)
     tri = np.tri(n)
 
     def smooth_max(x):
@@ -1158,8 +1229,8 @@ def make_rhs_np(
         tau_limit = -k_stop * (over + under)
         tau_spring = -k_spring * (theta - theta_rest)
         tau_damp = -damping_alpha * k_spring * thetadot
-        tau_cable_L = _cable_torque_np(theta, T_L, routing_L, ox, oy, cphi, sphi)
-        tau_cable_R = _cable_torque_np(theta, T_R, routing_R, ox, oy, cphi, sphi)
+        tau_cable_L = _cable_torque_np(theta, T_L, routing_L, ox, oy, cphi, sphi, cable_link_mu)
+        tau_cable_R = _cable_torque_np(theta, T_R, routing_R, ox, oy, cphi, sphi, cable_link_mu)
 
         tau = tau_spring + tau_damp + tau_limit + tau_cable_L + tau_cable_R
         object_derivative = np.empty(0)
@@ -1210,7 +1281,7 @@ def make_rhs_numba(
 ):
     """Numba-compiled equivalent of `make_rhs_np` for SciPy solvers."""
     if njit is None:
-        raise RuntimeError("Numba is not installed. Install `numba` or use the default NumPy path.")
+        raise RuntimeError("Numba is not installed. Install `numba` or pass --numpy.")
 
     n = params.n
     L = np.asarray(params.L, dtype=np.float64)
@@ -1225,6 +1296,7 @@ def make_rhs_numba(
     damping_alpha = float(params.damping_alpha)
     routing_L = np.asarray(params.routing_left, dtype=np.float64)
     routing_R = np.asarray(params.routing_right, dtype=np.float64)
+    cable_link_mu = float(params.cable_link_mu)
 
     has_object = object_params is not None
     if object_params is None:
@@ -1270,6 +1342,7 @@ def make_rhs_numba(
             damping_alpha,
             routing_L,
             routing_R,
+            cable_link_mu,
             has_object,
             object_radius,
             object_mass,

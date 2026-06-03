@@ -86,6 +86,7 @@ INCLUDE_CORIOLIS = False
 # Motor exit point sits this far behind the base so segment-0 has non-zero length
 # at theta = 0 (otherwise the cable-length gradient is singular at the rest pose).
 MOTOR_OFFSET = 0.03                                   # meters
+CABLE_LINK_FRICTION_COEFF = 0.10                      # cable/link guide capstan friction
 
 
 # ===== simulation horizon and output =====
@@ -98,7 +99,7 @@ N_FRAMES = 300                                        # animation / save_at fram
 # translation. The "table" friction is Coulomb-like and smoothed near zero speed
 # so the ODE solver does not chatter around rest.
 OBJECT_ENABLED = True
-OBJECT_RADIUS = 0.015                                 # m
+OBJECT_RADIUS = 0.01                                 # m
 OBJECT_MASS = 0.055                                   # kg
 OBJECT_INITIAL_POSITION = np.array([0.33, -0.050])     # m, world x-y
 OBJECT_INITIAL_VELOCITY = np.array([0.080, 0.000])    # m/s, for friction demo
