@@ -14,8 +14,10 @@
       --border: #d9dde2;
       --grid: #e8ebef;
       --raw: #2f6fed;
+      --target: #111827;
       --filtered: #138a5b;
       --abs: #d04d2f;
+      --danger: #c62828;
       --focus: #8f5a20;
       --shadow: 0 10px 30px rgb(27 31 35 / 8%);
       font-family: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
@@ -90,6 +92,63 @@
       flex-wrap: wrap;
     }
 
+    .run-controls {
+      width: min(1500px, 100%);
+      margin: 0 auto;
+      padding: 12px 18px 0;
+      display: grid;
+      grid-template-columns: minmax(150px, 220px) minmax(0, 1fr);
+      gap: 12px;
+    }
+
+    .stop-button {
+      min-height: 74px;
+      border: 0;
+      border-radius: 8px;
+      background: var(--danger);
+      color: #fff;
+      font-size: 24px;
+      font-weight: 800;
+      cursor: pointer;
+      box-shadow: var(--shadow);
+    }
+
+    .force-controls {
+      min-width: 0;
+      display: grid;
+      grid-template-columns: repeat(4, minmax(110px, 1fr));
+      gap: 8px;
+      align-items: end;
+      padding: 12px;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      background: var(--panel);
+      box-shadow: var(--shadow);
+    }
+
+    .field {
+      display: grid;
+      gap: 5px;
+      min-width: 0;
+    }
+
+    .field label {
+      color: var(--muted);
+      font-size: 12px;
+      font-weight: 700;
+    }
+
+    .input {
+      width: 100%;
+      height: 36px;
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 0 9px;
+      background: #fff;
+      color: var(--ink);
+      font-variant-numeric: tabular-nums;
+    }
+
     .button,
     .select {
       height: 36px;
@@ -109,6 +168,12 @@
     .button.primary {
       border-color: #1f5fcc;
       background: var(--raw);
+      color: #fff;
+    }
+
+    .button.start {
+      border-color: #0f7c54;
+      background: var(--filtered);
       color: #fff;
     }
 
@@ -149,6 +214,10 @@
 
     .metric[data-series="raw_A"] {
       border-left-color: var(--raw);
+    }
+
+    .metric[data-series="target_A"] {
+      border-left-color: var(--target);
     }
 
     .metric[data-series="filtered_A"] {
@@ -256,6 +325,15 @@
         padding: 12px;
       }
 
+      .run-controls {
+        grid-template-columns: 1fr;
+        padding: 12px 12px 0;
+      }
+
+      .force-controls {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+      }
+
       .readouts {
         grid-template-columns: repeat(3, minmax(0, 1fr));
       }
@@ -281,6 +359,10 @@
         width: 100%;
       }
 
+      .force-controls {
+        grid-template-columns: 1fr;
+      }
+
       .readouts {
         grid-template-columns: 1fr;
       }
@@ -303,13 +385,25 @@
         <button class="button" id="pauseButton" type="button" disabled>Pause</button>
         <button class="button" id="clearButton" type="button">Clear</button>
         <select class="select" id="windowSelect" aria-label="Time window">
-          <option value="10">10 s</option>
-          <option value="30" selected>30 s</option>
-          <option value="60">60 s</option>
-          <option value="120">120 s</option>
         </select>
       </div>
     </header>
+
+    <section class="run-controls" aria-label="Force control">
+      <button class="stop-button" id="stopButton" type="button" disabled>STOP</button>
+      <div class="force-controls">
+        <button class="button start" id="startButton" type="button" disabled>Start</button>
+        <div class="field">
+          <label for="targetInput">Target A</label>
+          <input class="input" id="targetInput" type="number" disabled>
+        </div>
+        <div class="field">
+          <label for="limitInput">Limit A</label>
+          <input class="input" id="limitInput" type="number" disabled>
+        </div>
+        <button class="button" id="applyButton" type="button" disabled>Apply</button>
+      </div>
+    </section>
 
     <section class="content">
       <aside class="readouts" aria-label="Current readouts">
@@ -319,6 +413,13 @@
             <span class="unit">A</span>
           </div>
           <div class="value" id="rawValue">--</div>
+        </article>
+        <article class="metric" data-series="target_A">
+          <div class="metric-header">
+            <label><input type="checkbox" data-toggle="target_A" checked>Target</label>
+            <span class="unit">A</span>
+          </div>
+          <div class="value" id="targetValue">--</div>
         </article>
         <article class="metric" data-series="filtered_A">
           <div class="metric-header">
@@ -350,10 +451,42 @@
   </main>
 
   <script>
-    const BAUD_RATE = 115200;
-    const MAX_SAMPLES = 12000;
+    const SERIAL_CONFIG = {
+      baudRate: 115200,
+      openAttempts: 5,
+      openRetryDelayMs: 450,
+    };
+
+    const CONTROL_CONFIG = {
+      defaultTargetA: 0.00,
+      defaultLimitA: 0.03,
+      maxAllowedCurrentA: 3.00,
+      targetStepA: 0.01,
+      minimumActiveTargetA: 0.005,
+      heartbeatPeriodMs: 200,
+      commandPrecision: 3,
+      inputPrecision: 2,
+    };
+
+    const CHART_CONFIG = {
+      maxSamples: 12000,
+      defaultWindowSeconds: 30,
+      windowOptionsSeconds: [10, 30, 60, 120],
+      retentionWindowMultiplier: 3,
+      retentionMinimumSeconds: 180,
+      rateAverageSamples: 24,
+      minimumCanvasWidth: 320,
+      minimumCanvasHeight: 280,
+      equalBoundsPaddingA: 0.5,
+      proportionalPadding: 0.12,
+      minimumPaddingA: 0.05,
+      xGridSteps: 6,
+      yGridSteps: 5,
+    };
+
     const SERIES = [
       { key: "raw_A", label: "Raw", color: "#2f6fed" },
+      { key: "target_A", label: "Target", color: "#111827" },
       { key: "filtered_A", label: "Filtered", color: "#138a5b" },
       { key: "abs_A", label: "Absolute", color: "#d04d2f" },
     ];
@@ -361,17 +494,20 @@
     const state = {
       port: null,
       reader: null,
+      writer: null,
       readPromise: null,
+      heartbeatTimer: null,
       connected: false,
       connecting: false,
       disconnecting: false,
       paused: false,
+      pauseStartedAt: 0,
       buffer: "",
       samples: [],
       lastSampleTime: 0,
       rates: [],
       enabled: new Set(SERIES.map((series) => series.key)),
-      windowSeconds: 30,
+      windowSeconds: CHART_CONFIG.defaultWindowSeconds,
     };
 
     const elements = {
@@ -379,9 +515,15 @@
       connectButton: document.querySelector("#connectButton"),
       pauseButton: document.querySelector("#pauseButton"),
       clearButton: document.querySelector("#clearButton"),
+      startButton: document.querySelector("#startButton"),
+      stopButton: document.querySelector("#stopButton"),
+      applyButton: document.querySelector("#applyButton"),
+      targetInput: document.querySelector("#targetInput"),
+      limitInput: document.querySelector("#limitInput"),
       windowSelect: document.querySelector("#windowSelect"),
       status: document.querySelector("#status"),
       rawValue: document.querySelector("#rawValue"),
+      targetValue: document.querySelector("#targetValue"),
       filteredValue: document.querySelector("#filteredValue"),
       absValue: document.querySelector("#absValue"),
       sampleCount: document.querySelector("#sampleCount"),
@@ -393,6 +535,83 @@
 
     function setStatus(message) {
       elements.status.textContent = message;
+    }
+
+    function applyControlConfigToInputs(resetValues = false) {
+      elements.targetInput.min = String(-CONTROL_CONFIG.maxAllowedCurrentA);
+      elements.targetInput.max = String(CONTROL_CONFIG.maxAllowedCurrentA);
+      elements.targetInput.step = String(CONTROL_CONFIG.targetStepA);
+
+      elements.limitInput.min = String(0);
+      elements.limitInput.max = String(CONTROL_CONFIG.maxAllowedCurrentA);
+      elements.limitInput.step = String(CONTROL_CONFIG.targetStepA);
+
+      if (resetValues) {
+        elements.targetInput.value = CONTROL_CONFIG.defaultTargetA.toFixed(CONTROL_CONFIG.inputPrecision);
+        elements.limitInput.value = CONTROL_CONFIG.defaultLimitA.toFixed(CONTROL_CONFIG.inputPrecision);
+      } else {
+        const currentLimit = clampNumber(Number.parseFloat(elements.limitInput.value), 0, CONTROL_CONFIG.maxAllowedCurrentA);
+        const currentTarget = clampNumber(Number.parseFloat(elements.targetInput.value), -currentLimit, currentLimit);
+        elements.limitInput.value = currentLimit.toFixed(CONTROL_CONFIG.inputPrecision);
+        elements.targetInput.value = currentTarget.toFixed(CONTROL_CONFIG.inputPrecision);
+      }
+    }
+
+    function initializeControls() {
+      applyControlConfigToInputs(true);
+
+      const windowOptions = CHART_CONFIG.windowOptionsSeconds.map((seconds) => {
+        const option = document.createElement("option");
+        option.value = String(seconds);
+        option.textContent = `${seconds} s`;
+        option.selected = seconds === CHART_CONFIG.defaultWindowSeconds;
+        return option;
+      });
+
+      elements.windowSelect.replaceChildren(...windowOptions);
+      elements.windowLabel.textContent = `${CHART_CONFIG.defaultWindowSeconds} s`;
+    }
+
+    function parseFields(line) {
+      const fields = {};
+      const pairs = line.matchAll(/([A-Za-z][A-Za-z0-9_]*):\s*(-?\d+(?:\.\d+)?)/g);
+
+      for (const match of pairs) {
+        fields[match[1]] = Number.parseFloat(match[2]);
+      }
+
+      return fields;
+    }
+
+    function handleConfigLine(line) {
+      const fields = parseFields(line);
+
+      if (Number.isFinite(fields.max_A)) {
+        CONTROL_CONFIG.maxAllowedCurrentA = fields.max_A;
+      }
+      if (Number.isFinite(fields.default_limit_A)) {
+        CONTROL_CONFIG.defaultLimitA = fields.default_limit_A;
+      }
+      if (Number.isFinite(fields.default_target_A)) {
+        CONTROL_CONFIG.defaultTargetA = fields.default_target_A;
+      }
+      if (Number.isFinite(fields.step_A)) {
+        CONTROL_CONFIG.targetStepA = fields.step_A;
+      }
+      if (Number.isFinite(fields.min_active_A)) {
+        CONTROL_CONFIG.minimumActiveTargetA = fields.min_active_A;
+      }
+
+      applyControlConfigToInputs(true);
+      setStatus(`Firmware config loaded: max ${CONTROL_CONFIG.maxAllowedCurrentA.toFixed(CONTROL_CONFIG.inputPrecision)} A`);
+    }
+
+    function setControlInputsEnabled(enabled) {
+      elements.startButton.disabled = !enabled;
+      elements.stopButton.disabled = !enabled;
+      elements.applyButton.disabled = !enabled;
+      elements.targetInput.disabled = !enabled;
+      elements.limitInput.disabled = !enabled;
     }
 
     function delay(ms) {
@@ -407,20 +626,86 @@
       elements.connectButton.classList.add("primary");
       elements.connectButton.disabled = false;
       elements.pauseButton.disabled = true;
+      setControlInputsEnabled(false);
       setStatus(message);
+    }
+
+    function stopHeartbeat() {
+      if (state.heartbeatTimer) {
+        clearInterval(state.heartbeatTimer);
+        state.heartbeatTimer = null;
+      }
+    }
+
+    async function sendCommand(command) {
+      if (!state.port?.writable) {
+        setStatus("Serial is not connected.");
+        return;
+      }
+
+      const writer = state.port.writable.getWriter();
+      state.writer = writer;
+
+      try {
+        const bytes = new TextEncoder().encode(`${command}\n`);
+        await writer.write(bytes);
+      } finally {
+        writer.releaseLock();
+        if (state.writer === writer) {
+          state.writer = null;
+        }
+      }
+    }
+
+    function startHeartbeat() {
+      stopHeartbeat();
+      state.heartbeatTimer = setInterval(() => {
+        if (state.connected && !state.disconnecting) {
+          sendCommand("hb").catch((error) => setStatus(`Heartbeat failed: ${error.message}`));
+        }
+      }, CONTROL_CONFIG.heartbeatPeriodMs);
+    }
+
+    function clampNumber(value, min, max) {
+      return Math.min(max, Math.max(min, value));
+    }
+
+    async function applyForceSettings() {
+      const limit = clampNumber(Number.parseFloat(elements.limitInput.value), 0, CONTROL_CONFIG.maxAllowedCurrentA);
+      const target = clampNumber(Number.parseFloat(elements.targetInput.value), -limit, limit);
+
+      elements.limitInput.value = limit.toFixed(CONTROL_CONFIG.inputPrecision);
+      elements.targetInput.value = target.toFixed(CONTROL_CONFIG.inputPrecision);
+
+      await sendCommand(`limit ${limit.toFixed(CONTROL_CONFIG.commandPrecision)}`);
+      await sendCommand(`t ${target.toFixed(CONTROL_CONFIG.commandPrecision)}`);
+      if (Math.abs(target) < CONTROL_CONFIG.minimumActiveTargetA) {
+        await sendCommand("stop");
+      }
+      setStatus(
+        `Settings sent: target ${target.toFixed(CONTROL_CONFIG.inputPrecision)} A, limit ${limit.toFixed(CONTROL_CONFIG.inputPrecision)} A`,
+      );
     }
 
     async function openPortWithRetry(port) {
       let lastError = null;
 
-      for (let attempt = 1; attempt <= 5; attempt++) {
+      for (let attempt = 1; attempt <= SERIAL_CONFIG.openAttempts; attempt++) {
         try {
-          await port.open({ baudRate: BAUD_RATE });
+          if (port.readable && port.writable) {
+            return;
+          }
+
+          await port.open({ baudRate: SERIAL_CONFIG.baudRate });
           return;
         } catch (error) {
+          if (port.readable && port.writable && error.message.toLowerCase().includes("already open")) {
+            return;
+          }
+
           lastError = error;
-          setStatus(`Opening serial port... retry ${attempt}/5`);
-          await delay(450);
+          setStatus(`Opening serial port... retry ${attempt}/${SERIAL_CONFIG.openAttempts}`);
+          await delay(SERIAL_CONFIG.openRetryDelayMs);
         }
       }
 
@@ -431,28 +716,35 @@
       return performance.now() / 1000;
     }
 
+    function chartNowSeconds() {
+      return state.paused && state.pauseStartedAt > 0 ? state.pauseStartedAt : nowSeconds();
+    }
+
     function formatValue(value) {
       return Number.isFinite(value) ? value.toFixed(3) : "--";
     }
 
     function trimSamples() {
-      const cutoff = nowSeconds() - Math.max(state.windowSeconds * 3, 180);
+      const cutoff = chartNowSeconds() - Math.max(
+        state.windowSeconds * CHART_CONFIG.retentionWindowMultiplier,
+        CHART_CONFIG.retentionMinimumSeconds,
+      );
       while (state.samples.length > 0 && state.samples[0].t < cutoff) {
         state.samples.shift();
       }
 
-      if (state.samples.length > MAX_SAMPLES) {
-        state.samples.splice(0, state.samples.length - MAX_SAMPLES);
+      if (state.samples.length > CHART_CONFIG.maxSamples) {
+        state.samples.splice(0, state.samples.length - CHART_CONFIG.maxSamples);
       }
     }
 
     function parseLine(line) {
-      const fields = {};
-      const pairs = line.matchAll(/([A-Za-z][A-Za-z0-9_]*):\s*(-?\d+(?:\.\d+)?)/g);
-
-      for (const match of pairs) {
-        fields[match[1]] = Number.parseFloat(match[2]);
+      if (line.startsWith("config:")) {
+        handleConfigLine(line);
+        return;
       }
+
+      const fields = parseFields(line);
 
       if (!SERIES.some((series) => Number.isFinite(fields[series.key]))) {
         return;
@@ -467,6 +759,7 @@
       const sample = {
         t: sampleTime,
         raw_A: Number.isFinite(fields.raw_A) ? fields.raw_A : last.raw_A,
+        target_A: Number.isFinite(fields.target_A) ? fields.target_A : last.target_A,
         filtered_A: Number.isFinite(fields.filtered_A) ? fields.filtered_A : last.filtered_A,
         abs_A: Number.isFinite(fields.abs_A) ? fields.abs_A : last.abs_A,
       };
@@ -478,7 +771,7 @@
         const dt = sampleTime - state.lastSampleTime;
         if (dt > 0) {
           state.rates.push(1 / dt);
-          if (state.rates.length > 24) {
+          if (state.rates.length > CHART_CONFIG.rateAverageSamples) {
             state.rates.shift();
           }
         }
@@ -549,15 +842,18 @@
         await disconnect();
       }
 
-      state.connecting = true;
-      elements.connectButton.disabled = true;
-      elements.pauseButton.disabled = true;
-      setStatus("Selecting serial port...");
-
       try {
-        const port = await navigator.serial.requestPort();
+        setStatus("Checking serial port...");
+        const knownPorts = await navigator.serial.getPorts();
+        const openPort = state.port?.readable && state.port?.writable ? state.port : null;
+        const port = openPort ?? (knownPorts.length === 1 ? knownPorts[0] : await navigator.serial.requestPort());
+
+        state.connecting = true;
+        elements.connectButton.disabled = true;
+        elements.pauseButton.disabled = true;
         state.port = port;
         setStatus("Opening serial port...");
+
         await openPortWithRetry(port);
         state.connected = true;
         state.connecting = false;
@@ -567,12 +863,19 @@
         elements.connectButton.classList.remove("primary");
         elements.connectButton.disabled = false;
         elements.pauseButton.disabled = false;
-        setStatus(`Connected at ${BAUD_RATE} baud`);
+        setControlInputsEnabled(true);
+        setStatus(`Connected at ${SERIAL_CONFIG.baudRate} baud`);
         state.readPromise = readSerial();
+        startHeartbeat();
+        await sendCommand("stop");
+        await sendCommand("?");
+        await delay(SERIAL_CONFIG.openRetryDelayMs);
+        await applyForceSettings();
       } catch (error) {
         state.port = null;
         state.reader = null;
         state.readPromise = null;
+        stopHeartbeat();
         setDisconnectedUi(`Connect failed: ${error.message}. If you just uploaded, wait one second and click Connect again.`);
       }
     }
@@ -586,9 +889,19 @@
       const readPromise = state.readPromise;
       state.disconnecting = true;
       state.connected = false;
+      stopHeartbeat();
       elements.connectButton.disabled = true;
       elements.pauseButton.disabled = true;
+      setControlInputsEnabled(false);
       setStatus("Disconnecting...");
+
+      try {
+        if (port?.writable) {
+          await sendCommand("stop");
+        }
+      } catch (error) {
+        console.debug(error);
+      }
 
       try {
         if (state.reader) {
@@ -632,6 +945,7 @@
     function updateReadouts() {
       const latest = state.samples[state.samples.length - 1] ?? {};
       elements.rawValue.textContent = formatValue(latest.raw_A);
+      elements.targetValue.textContent = formatValue(latest.target_A);
       elements.filteredValue.textContent = formatValue(latest.filtered_A);
       elements.absValue.textContent = formatValue(latest.abs_A);
       elements.sampleCount.textContent = String(state.samples.length);
@@ -647,8 +961,8 @@
     function resizeCanvas() {
       const rect = elements.canvas.getBoundingClientRect();
       const scale = window.devicePixelRatio || 1;
-      const width = Math.max(320, Math.round(rect.width * scale));
-      const height = Math.max(280, Math.round(rect.height * scale));
+      const width = Math.max(CHART_CONFIG.minimumCanvasWidth, Math.round(rect.width * scale));
+      const height = Math.max(CHART_CONFIG.minimumCanvasHeight, Math.round(rect.height * scale));
 
       if (elements.canvas.width !== width || elements.canvas.height !== height) {
         elements.canvas.width = width;
@@ -660,9 +974,9 @@
     }
 
     function getVisibleSamples() {
-      const end = nowSeconds();
+      const end = chartNowSeconds();
       const start = end - state.windowSeconds;
-      return state.samples.filter((sample) => sample.t >= start);
+      return state.samples.filter((sample) => sample.t >= start && sample.t <= end);
     }
 
     function getYBounds(samples) {
@@ -684,11 +998,11 @@
       let max = Math.max(...values);
 
       if (min === max) {
-        min -= 0.5;
-        max += 0.5;
+        min -= CHART_CONFIG.equalBoundsPaddingA;
+        max += CHART_CONFIG.equalBoundsPaddingA;
       }
 
-      const padding = Math.max((max - min) * 0.12, 0.05);
+      const padding = Math.max((max - min) * CHART_CONFIG.proportionalPadding, CHART_CONFIG.minimumPaddingA);
       return { min: min - padding, max: max + padding };
     }
 
@@ -703,8 +1017,8 @@
       ctx.font = "12px Inter, system-ui, sans-serif";
       ctx.textBaseline = "middle";
 
-      const xSteps = 6;
-      const ySteps = 5;
+      const xSteps = CHART_CONFIG.xGridSteps;
+      const ySteps = CHART_CONFIG.yGridSteps;
 
       for (let i = 0; i <= xSteps; i++) {
         const x = plot.left + (plot.width * i) / xSteps;
@@ -733,7 +1047,7 @@
     }
 
     function drawSeries(samples, plot) {
-      const end = nowSeconds();
+      const end = chartNowSeconds();
       const start = end - state.windowSeconds;
 
       function xFor(sample) {
@@ -840,18 +1154,28 @@
       requestAnimationFrame(tick);
     }
 
-    elements.connectButton.addEventListener("click", () => {
+    elements.connectButton.addEventListener("click", async () => {
       if (state.connected || state.disconnecting) {
-        disconnect();
+        await disconnect();
       } else {
-        connect();
+        await connect();
       }
     });
 
     elements.pauseButton.addEventListener("click", () => {
       state.paused = !state.paused;
+      if (state.paused) {
+        state.pauseStartedAt = nowSeconds();
+      } else {
+        const pauseDuration = nowSeconds() - state.pauseStartedAt;
+        state.samples.forEach((sample) => {
+          sample.t += pauseDuration;
+        });
+        state.lastSampleTime = 0;
+        state.pauseStartedAt = 0;
+      }
       elements.pauseButton.textContent = state.paused ? "Resume" : "Pause";
-      setStatus(state.paused ? "Paused" : state.connected ? `Connected at ${BAUD_RATE} baud` : "Disconnected");
+      setStatus(state.paused ? "Paused" : state.connected ? `Connected at ${SERIAL_CONFIG.baudRate} baud` : "Disconnected");
     });
 
     elements.clearButton.addEventListener("click", clearSamples);
@@ -890,6 +1214,7 @@
         state.port = null;
         state.reader = null;
         state.readPromise = null;
+        stopHeartbeat();
         setDisconnectedUi("Serial device disconnected. Wait for upload/reset to finish, then connect again.");
       });
 
@@ -901,11 +1226,29 @@
     }
 
     window.addEventListener("pagehide", () => {
+      stopHeartbeat();
+      if (state.port?.writable) {
+        sendCommand("stop").catch((error) => console.debug(error));
+      }
       if (state.reader) {
         state.reader.cancel().catch((error) => console.debug(error));
       }
     });
 
+    elements.startButton.addEventListener("click", async () => {
+      await applyForceSettings();
+      await sendCommand("start");
+      setStatus("Force control started");
+    });
+
+    elements.stopButton.addEventListener("click", async () => {
+      await sendCommand("stop");
+      setStatus("Force control stopped");
+    });
+
+    elements.applyButton.addEventListener("click", applyForceSettings);
+
+    initializeControls();
     tick();
   </script>
 </body>
