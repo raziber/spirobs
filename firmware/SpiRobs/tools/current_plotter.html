@@ -361,7 +361,9 @@
     const state = {
       port: null,
       reader: null,
+      readPromise: null,
       connected: false,
+      disconnecting: false,
       paused: false,
       buffer: "",
       samples: [],
@@ -390,6 +392,16 @@
 
     function setStatus(message) {
       elements.status.textContent = message;
+    }
+
+    function setDisconnectedUi(message = "Disconnected") {
+      state.connected = false;
+      state.disconnecting = false;
+      elements.connectButton.textContent = "Connect";
+      elements.connectButton.classList.add("primary");
+      elements.connectButton.disabled = false;
+      elements.pauseButton.disabled = true;
+      setStatus(message);
     }
 
     function nowSeconds() {
@@ -465,12 +477,13 @@
       const decoder = new TextDecoder();
 
       try {
-        while (state.port?.readable) {
-          state.reader = state.port.readable.getReader();
+        while (state.connected && state.port?.readable) {
+          const reader = state.port.readable.getReader();
+          state.reader = reader;
 
           try {
-            while (true) {
-              const { value, done } = await state.reader.read();
+            while (state.connected) {
+              const { value, done } = await reader.read();
               if (done) {
                 break;
               }
@@ -479,17 +492,22 @@
               }
             }
           } finally {
-            state.reader.releaseLock();
-            state.reader = null;
+            reader.releaseLock();
+            if (state.reader === reader) {
+              state.reader = null;
+            }
           }
         }
       } catch (error) {
-        if (state.connected) {
+        if (!state.disconnecting) {
           setStatus(`Serial read stopped: ${error.message}`);
         }
       } finally {
-        if (state.connected) {
-          await disconnect();
+        state.reader = null;
+        state.readPromise = null;
+
+        if (!state.disconnecting && state.connected) {
+          setDisconnectedUi("Serial connection ended");
         }
       }
     }
@@ -504,22 +522,31 @@
         state.port = await navigator.serial.requestPort();
         await state.port.open({ baudRate: BAUD_RATE });
         state.connected = true;
+        state.disconnecting = false;
         state.buffer = "";
         elements.connectButton.textContent = "Disconnect";
         elements.connectButton.classList.remove("primary");
+        elements.connectButton.disabled = false;
         elements.pauseButton.disabled = false;
         setStatus(`Connected at ${BAUD_RATE} baud`);
-        readSerial();
+        state.readPromise = readSerial();
       } catch (error) {
         setStatus(`Connect failed: ${error.message}`);
       }
     }
 
     async function disconnect() {
+      if (state.disconnecting) {
+        return;
+      }
+
+      const port = state.port;
+      const readPromise = state.readPromise;
+      state.disconnecting = true;
       state.connected = false;
-      elements.connectButton.textContent = "Connect";
-      elements.connectButton.classList.add("primary");
+      elements.connectButton.disabled = true;
       elements.pauseButton.disabled = true;
+      setStatus("Disconnecting...");
 
       try {
         if (state.reader) {
@@ -530,15 +557,26 @@
       }
 
       try {
-        if (state.port) {
-          await state.port.close();
+        if (readPromise) {
+          await readPromise;
+        }
+
+        if (port) {
+          await port.close();
         }
       } catch (error) {
         console.debug(error);
+        state.disconnecting = false;
+        elements.connectButton.disabled = false;
+        elements.pauseButton.disabled = true;
+        setStatus(`Disconnect failed: ${error.message}. Close this tab to release the port.`);
+        return;
       }
 
-      state.port = null;
-      setStatus("Disconnected");
+      if (state.port === port) {
+        state.port = null;
+      }
+      setDisconnectedUi();
     }
 
     function clearSamples() {
@@ -761,7 +799,7 @@
     }
 
     elements.connectButton.addEventListener("click", () => {
-      if (state.connected) {
+      if (state.connected || state.disconnecting) {
         disconnect();
       } else {
         connect();
@@ -798,6 +836,12 @@
     } else if (!("serial" in navigator)) {
       setStatus("Web Serial is not available in this browser.");
     }
+
+    window.addEventListener("pagehide", () => {
+      if (state.reader) {
+        state.reader.cancel().catch((error) => console.debug(error));
+      }
+    });
 
     tick();
   </script>
