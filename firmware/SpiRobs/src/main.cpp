@@ -49,7 +49,7 @@ void setup() {
 
 void loop() {
   runPhase("stop", 0, 1000);
-  runPhase("forward slow", 90, 2000);
+  runPhase("forward slow", 30, 2000);
   runPhase("stop", 0, 1000);
-  runPhase("reverse slow", -90, 2000);
+  runPhase("reverse slow", -30, 2000);
 }
