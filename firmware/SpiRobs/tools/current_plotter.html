@@ -363,6 +363,7 @@
       reader: null,
       readPromise: null,
       connected: false,
+      connecting: false,
       disconnecting: false,
       paused: false,
       buffer: "",
@@ -394,14 +395,36 @@
       elements.status.textContent = message;
     }
 
+    function delay(ms) {
+      return new Promise((resolve) => setTimeout(resolve, ms));
+    }
+
     function setDisconnectedUi(message = "Disconnected") {
       state.connected = false;
+      state.connecting = false;
       state.disconnecting = false;
       elements.connectButton.textContent = "Connect";
       elements.connectButton.classList.add("primary");
       elements.connectButton.disabled = false;
       elements.pauseButton.disabled = true;
       setStatus(message);
+    }
+
+    async function openPortWithRetry(port) {
+      let lastError = null;
+
+      for (let attempt = 1; attempt <= 5; attempt++) {
+        try {
+          await port.open({ baudRate: BAUD_RATE });
+          return;
+        } catch (error) {
+          lastError = error;
+          setStatus(`Opening serial port... retry ${attempt}/5`);
+          await delay(450);
+        }
+      }
+
+      throw lastError;
     }
 
     function nowSeconds() {
@@ -518,10 +541,26 @@
         return;
       }
 
+      if (state.connecting) {
+        return;
+      }
+
+      if (state.connected || state.disconnecting) {
+        await disconnect();
+      }
+
+      state.connecting = true;
+      elements.connectButton.disabled = true;
+      elements.pauseButton.disabled = true;
+      setStatus("Selecting serial port...");
+
       try {
-        state.port = await navigator.serial.requestPort();
-        await state.port.open({ baudRate: BAUD_RATE });
+        const port = await navigator.serial.requestPort();
+        state.port = port;
+        setStatus("Opening serial port...");
+        await openPortWithRetry(port);
         state.connected = true;
+        state.connecting = false;
         state.disconnecting = false;
         state.buffer = "";
         elements.connectButton.textContent = "Disconnect";
@@ -531,7 +570,10 @@
         setStatus(`Connected at ${BAUD_RATE} baud`);
         state.readPromise = readSerial();
       } catch (error) {
-        setStatus(`Connect failed: ${error.message}`);
+        state.port = null;
+        state.reader = null;
+        state.readPromise = null;
+        setDisconnectedUi(`Connect failed: ${error.message}. If you just uploaded, wait one second and click Connect again.`);
       }
     }
 
@@ -835,6 +877,27 @@
       setStatus("Open this page from localhost to enable serial access.");
     } else if (!("serial" in navigator)) {
       setStatus("Web Serial is not available in this browser.");
+    } else {
+      navigator.serial.addEventListener("disconnect", (event) => {
+        if (event.target !== state.port) {
+          return;
+        }
+
+        if (state.reader) {
+          state.reader.cancel().catch((error) => console.debug(error));
+        }
+
+        state.port = null;
+        state.reader = null;
+        state.readPromise = null;
+        setDisconnectedUi("Serial device disconnected. Wait for upload/reset to finish, then connect again.");
+      });
+
+      navigator.serial.addEventListener("connect", () => {
+        if (!state.connected && !state.connecting && !state.disconnecting) {
+          setStatus("Serial device detected. Click Connect.");
+        }
+      });
     }
 
     window.addEventListener("pagehide", () => {
