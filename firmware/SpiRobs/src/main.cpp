@@ -13,7 +13,7 @@ constexpr uint8_t kLeftPwmChannel = 0;
 // Current sensor
 constexpr uint8_t kCurrentSensePin = 34;       // D34 / GPIO34 / ADC1_CH6
 constexpr float kCurrentSensitivity = 0.045f;  // 45 mV/A for ACS711 ±31A
-constexpr float kCurrentFilterAlpha = 0.25f;   // lower = smoother, higher = faster
+constexpr float kCurrentFilterAlpha = 0.20f;   // lower = smoother, higher = faster
 
 float gZeroVoltage = 1.65f;
 float gFilteredCurrent = 0.0f;
