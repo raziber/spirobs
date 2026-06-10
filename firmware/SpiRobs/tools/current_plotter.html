@@ -462,7 +462,7 @@
       defaultLimitA: 0.03,
       maxAllowedCurrentA: 3.00,
       targetStepA: 0.01,
-      minimumActiveTargetA: 0.005,
+      minimumActiveTargetA: 0.000,
       heartbeatPeriodMs: 200,
       commandPrecision: 3,
       inputPrecision: 2,
@@ -679,9 +679,6 @@
 
       await sendCommand(`limit ${limit.toFixed(CONTROL_CONFIG.commandPrecision)}`);
       await sendCommand(`t ${target.toFixed(CONTROL_CONFIG.commandPrecision)}`);
-      if (Math.abs(target) < CONTROL_CONFIG.minimumActiveTargetA) {
-        await sendCommand("stop");
-      }
       setStatus(
         `Settings sent: target ${target.toFixed(CONTROL_CONFIG.inputPrecision)} A, limit ${limit.toFixed(CONTROL_CONFIG.inputPrecision)} A`,
       );

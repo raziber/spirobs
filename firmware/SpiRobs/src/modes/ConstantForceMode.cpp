@@ -126,23 +126,24 @@ float clampTarget(float targetA) {
 void setTargetCurrent(float targetA) {
   targetCurrentA = clampTarget(targetA);
   integralPwm = kZeroCurrentA;
-  commandPwm = kStoppedPwm;
-  motor.stop();
+  if (!controlEnabled) {
+    commandPwm = kStoppedPwm;
+    motor.stop();
+  }
 
   Serial.print(F("Target current = "));
   Serial.print(targetCurrentA, 3);
   Serial.println(F(" A"));
-
-  if (abs(targetCurrentA) < kMinimumActiveTargetA && controlEnabled) {
-    disableControl(F("zero target"));
-  }
 }
 
 void setForceLimit(float limitA) {
   forceLimitA = clampForceLimit(limitA);
   targetCurrentA = clampTarget(targetCurrentA);
   integralPwm = kZeroCurrentA;
-  commandPwm = kStoppedPwm;
+  if (!controlEnabled) {
+    commandPwm = kStoppedPwm;
+    motor.stop();
+  }
 
   Serial.print(F("Force limit = "));
   Serial.print(forceLimitA, 3);
@@ -247,11 +248,6 @@ int updateForceController(const CurrentSample& sample, float dtS) {
     motor.stop();
     commandPwm = kStoppedPwm;
     integralPwm = kZeroCurrentA;
-    return commandPwm;
-  }
-
-  if (abs(targetCurrentA) < kMinimumActiveTargetA) {
-    disableControl(F("zero target"));
     return commandPwm;
   }
 
