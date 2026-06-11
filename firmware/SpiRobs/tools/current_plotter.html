@@ -708,6 +708,8 @@
             <span>Samples: <strong id="sampleCount">0</strong></span>
             <span>Rate: <strong id="sampleRate">-- Hz</strong></span>
             <span>Window: <strong id="windowLabel">30 s</strong></span>
+            <span>PWM A: <strong id="footerPwmA">0</strong></span>
+            <span>PWM B: <strong id="footerPwmB">0</strong></span>
           </div>
         </div>
       </section>
@@ -729,8 +731,8 @@
 
     const FORCE_CONFIG = {
       defaultTargetA: 0.00,
-      defaultLimitA: 0.90,
-      maxAllowedForceA: 5.00,
+      defaultLimitA: 7.00,
+      maxAllowedForceA: 7.00,
       targetStepA: 0.01,
       commandPrecision: 3,
       inputPrecision: 2,
@@ -738,16 +740,13 @@
     };
 
     const SAMPLE_FORCE_PATH = {
-      name: "two motor low force smoke test",
+      name: "packing reaching wrapping grasping",
       units: "A",
       steps: [
-        { type: "hold", duration_s: 1.0, force_A: 0.00, force_B: 0.00 },
-        { type: "ramp", duration_s: 3.0, to_A: 0.55, to_B: 0.55 },
-        { type: "hold", duration_s: 1.5, force_A: 0.55, force_B: 0.55 },
-        { type: "ramp", duration_s: 2.0, to_A: 0.70, to_B: 0.70 },
-        { type: "wait_until", force_A: 0.75, force_B: 0.75, until_A: 0.60, until_B: 0.60, timeout_s: 4.0 },
-        { type: "hold", duration_s: 1.0, force_A: 0.65, force_B: 0.65 },
-        { type: "ramp", duration_s: 2.0, to_A: 0.00, to_B: 0.00 },
+        { phase: "packing", type: "ramp", duration_s: 6.0, from_A: 0.00, from_B: 0.00, to_A: 2.00, to_B: 0.00 },
+        { phase: "reaching", type: "ramp", duration_s: 6.0, from_A: 2.00, from_B: 0.00, to_A: 2.00, to_B: 4.00 },
+        { phase: "wrapping", type: "ramp", duration_s: 6.0, from_A: 2.00, from_B: 4.00, to_A: 0.00, to_B: 4.00 },
+        { phase: "grasping", type: "ramp", duration_s: 6.0, from_A: 0.00, from_B: 4.00, to_A: 0.00, to_B: 6.00 },
       ],
     };
 
@@ -860,6 +859,8 @@
       sampleCount: document.querySelector("#sampleCount"),
       sampleRate: document.querySelector("#sampleRate"),
       windowLabel: document.querySelector("#windowLabel"),
+      footerPwmA: document.querySelector("#footerPwmA"),
+      footerPwmB: document.querySelector("#footerPwmB"),
       seriesToggles: document.querySelector("#seriesToggles"),
     };
 
@@ -1837,10 +1838,12 @@
       elements.filteredAValue.textContent = formatValue(latest.pull_A);
       elements.absAValue.textContent = formatValue(latest.target_A);
       elements.pwmAValue.textContent = formatPwm(latest.pwm_A);
+      elements.footerPwmA.textContent = formatPwm(latest.pwm_A);
       elements.rawBValue.textContent = formatValue(latest.raw_B);
       elements.filteredBValue.textContent = formatValue(latest.pull_B);
       elements.absBValue.textContent = formatValue(latest.target_B);
       elements.pwmBValue.textContent = formatPwm(latest.pwm_B);
+      elements.footerPwmB.textContent = formatPwm(latest.pwm_B);
       elements.sampleCount.textContent = String(state.samples.length);
       updateMotorBadges(latest);
 

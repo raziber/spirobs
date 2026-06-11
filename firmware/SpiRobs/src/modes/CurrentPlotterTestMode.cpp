@@ -34,8 +34,8 @@ constexpr float kMotorBPullSenseSign = -1.0f;
 
 constexpr float kZeroForceA = 0.0f;
 constexpr float kDefaultForceTargetA = kZeroForceA;
-constexpr float kDefaultForceLimitA = 0.9f;
-constexpr float kMaxAllowedForceA = 5.0f;
+constexpr float kDefaultForceLimitA = 7.0f;
+constexpr float kMaxAllowedForceA = 7.0f;
 constexpr float kMinimumActiveForceA = 0.0f;
 constexpr float kZeroForceReleaseDeadbandA = 0.03f;
 constexpr float kKpPwmPerA = 24.0f;
@@ -304,9 +304,18 @@ void setCommandPwm(int pwm) {
 }
 
 void setForceTargets(float targetA, float targetB) {
-  forceA.targetPullA = clampForceTarget(targetA, forceA.limitA);
-  forceB.targetPullA = clampForceTarget(targetB, forceB.limitA);
-  resetForceControllers();
+  float nextTargetA = clampForceTarget(targetA, forceA.limitA);
+  float nextTargetB = clampForceTarget(targetB, forceB.limitA);
+
+  if (nextTargetA <= kMinimumActiveForceA && forceA.targetPullA > kMinimumActiveForceA) {
+    resetForceController(forceA);
+  }
+  if (nextTargetB <= kMinimumActiveForceA && forceB.targetPullA > kMinimumActiveForceA) {
+    resetForceController(forceB);
+  }
+
+  forceA.targetPullA = nextTargetA;
+  forceB.targetPullA = nextTargetB;
 
   Serial.print(F("Force target A = "));
   Serial.print(forceA.targetPullA, 3);
