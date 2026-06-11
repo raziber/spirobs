@@ -3,23 +3,30 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>SpiRobs Current Plotter</title>
+  <title>SpiRobs Motor Dashboard</title>
   <style>
     :root {
       color-scheme: light;
-      --bg: #f7f5ef;
+      --bg: #eef2f5;
       --panel: #ffffff;
-      --ink: #1b1f23;
-      --muted: #68717a;
-      --border: #d9dde2;
-      --grid: #e8ebef;
-      --raw: #2f6fed;
-      --target: #111827;
-      --filtered: #138a5b;
-      --abs: #d04d2f;
+      --panel-soft: #f8fafc;
+      --ink: #17202a;
+      --muted: #647386;
+      --border: #d5dde6;
+      --grid: #e6ebf0;
+      --motor-a: #2465d9;
+      --motor-a-soft: #e8f0ff;
+      --motor-b: #078579;
+      --motor-b-soft: #e6f6f3;
+      --raw-a: #7ea1e6;
+      --raw-b: #68bdb5;
+      --abs-a: #c66a32;
+      --abs-b: #8962c5;
       --danger: #c62828;
-      --focus: #8f5a20;
-      --shadow: 0 10px 30px rgb(27 31 35 / 8%);
+      --danger-hover: #a91f1f;
+      --ok: #14764f;
+      --focus: #1f5fcc;
+      --shadow: 0 12px 28px rgb(23 32 42 / 8%);
       font-family: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
     }
 
@@ -41,37 +48,44 @@
     }
 
     button,
-    select,
-    input {
+    input,
+    select {
       font: inherit;
+    }
+
+    button:focus-visible,
+    input:focus-visible,
+    select:focus-visible {
+      outline: 3px solid rgb(31 95 204 / 25%);
+      outline-offset: 2px;
     }
 
     .app {
       min-height: 100vh;
       display: grid;
-      grid-template-rows: auto 1fr;
+      grid-template-rows: auto auto 1fr;
     }
 
     .topbar {
-      min-height: 64px;
+      min-height: 66px;
       display: flex;
       align-items: center;
       justify-content: space-between;
       gap: 16px;
       padding: 12px 18px;
-      background: #fffaf0;
+      background: #ffffff;
       border-bottom: 1px solid var(--border);
     }
 
     .brand {
-      min-width: 180px;
+      min-width: 210px;
     }
 
     .title {
       margin: 0;
-      font-size: 18px;
-      font-weight: 700;
-      line-height: 1.2;
+      font-size: 19px;
+      font-weight: 760;
+      line-height: 1.15;
       letter-spacing: 0;
     }
 
@@ -79,12 +93,12 @@
       margin-top: 4px;
       color: var(--muted);
       font-size: 13px;
-      line-height: 1.3;
-      max-width: 64ch;
+      line-height: 1.35;
+      max-width: 72ch;
       overflow-wrap: anywhere;
     }
 
-    .controls {
+    .top-actions {
       display: flex;
       align-items: center;
       justify-content: flex-end;
@@ -92,65 +106,9 @@
       flex-wrap: wrap;
     }
 
-    .run-controls {
-      width: min(1500px, 100%);
-      margin: 0 auto;
-      padding: 12px 18px 0;
-      display: grid;
-      grid-template-columns: minmax(150px, 220px) minmax(0, 1fr);
-      gap: 12px;
-    }
-
-    .stop-button {
-      min-height: 74px;
-      border: 0;
-      border-radius: 8px;
-      background: var(--danger);
-      color: #fff;
-      font-size: 24px;
-      font-weight: 800;
-      cursor: pointer;
-      box-shadow: var(--shadow);
-    }
-
-    .force-controls {
-      min-width: 0;
-      display: grid;
-      grid-template-columns: repeat(4, minmax(110px, 1fr));
-      gap: 8px;
-      align-items: end;
-      padding: 12px;
-      border: 1px solid var(--border);
-      border-radius: 8px;
-      background: var(--panel);
-      box-shadow: var(--shadow);
-    }
-
-    .field {
-      display: grid;
-      gap: 5px;
-      min-width: 0;
-    }
-
-    .field label {
-      color: var(--muted);
-      font-size: 12px;
-      font-weight: 700;
-    }
-
-    .input {
-      width: 100%;
-      height: 36px;
-      border: 1px solid var(--border);
-      border-radius: 6px;
-      padding: 0 9px;
-      background: #fff;
-      color: var(--ink);
-      font-variant-numeric: tabular-nums;
-    }
-
     .button,
-    .select {
+    .select,
+    .input {
       height: 36px;
       border: 1px solid var(--border);
       border-radius: 6px;
@@ -162,118 +120,281 @@
       min-width: 88px;
       padding: 0 13px;
       cursor: pointer;
-      font-weight: 650;
+      font-weight: 690;
     }
 
     .button.primary {
-      border-color: #1f5fcc;
-      background: var(--raw);
-      color: #fff;
+      border-color: var(--focus);
+      background: var(--focus);
+      color: #ffffff;
     }
 
     .button.start {
-      border-color: #0f7c54;
-      background: var(--filtered);
-      color: #fff;
+      border-color: var(--ok);
+      background: var(--ok);
+      color: #ffffff;
     }
 
-    .button:disabled {
+    .button:disabled,
+    .stop-button:disabled {
       cursor: not-allowed;
       opacity: 0.55;
     }
 
     .select {
-      min-width: 124px;
+      min-width: 130px;
       padding: 0 9px;
     }
 
-    .content {
-      width: min(1500px, 100%);
-      margin: 0 auto;
-      padding: 16px 18px 20px;
-      display: grid;
-      grid-template-columns: minmax(196px, 260px) minmax(0, 1fr);
-      gap: 14px;
+    .input {
+      width: 100%;
+      padding: 0 9px;
+      font-variant-numeric: tabular-nums;
     }
 
-    .readouts {
+    .run-strip {
+      width: min(1520px, 100%);
+      margin: 0 auto;
+      padding: 14px 18px 0;
       display: grid;
-      align-content: start;
+      grid-template-columns: minmax(150px, 220px) minmax(0, 1fr);
+      gap: 12px;
+    }
+
+    .stop-button {
+      min-height: 94px;
+      border: 0;
+      border-radius: 8px;
+      background: var(--danger);
+      color: #ffffff;
+      font-size: 26px;
+      font-weight: 830;
+      cursor: pointer;
+      box-shadow: var(--shadow);
+    }
+
+    .stop-button:not(:disabled):hover {
+      background: var(--danger-hover);
+    }
+
+    .control-stack {
+      min-width: 0;
+      display: grid;
       gap: 10px;
     }
 
-    .metric {
-      min-height: 84px;
-      padding: 13px 14px;
+    .panel-title {
+      align-self: center;
+      color: var(--muted);
+      font-size: 12px;
+      font-weight: 820;
+      line-height: 1;
+      text-transform: uppercase;
+    }
+
+    .motor-controls,
+    .force-controls,
+    .path-controls {
+      min-width: 0;
+      display: grid;
+      gap: 10px;
+      align-items: end;
+      padding: 12px;
       border: 1px solid var(--border);
-      border-left-width: 5px;
       border-radius: 8px;
       background: var(--panel);
       box-shadow: var(--shadow);
     }
 
-    .metric[data-series="raw_A"] {
-      border-left-color: var(--raw);
+    .motor-controls {
+      grid-template-columns: minmax(76px, 92px) repeat(6, minmax(108px, 1fr));
     }
 
-    .metric[data-series="target_A"] {
-      border-left-color: var(--target);
+    .force-controls {
+      grid-template-columns: minmax(76px, 92px) repeat(6, minmax(104px, 1fr));
     }
 
-    .metric[data-series="filtered_A"] {
-      border-left-color: var(--filtered);
+    .path-controls {
+      grid-template-columns: minmax(76px, 92px) minmax(220px, 1.4fr) repeat(4, minmax(92px, 1fr));
     }
 
-    .metric[data-series="abs_A"] {
-      border-left-color: var(--abs);
+    .field {
+      min-width: 0;
+      display: grid;
+      gap: 6px;
     }
 
-    .metric-header {
+    .field label {
+      color: var(--muted);
+      font-size: 12px;
+      font-weight: 760;
+      line-height: 1;
+    }
+
+    .speed-field {
+      grid-column: span 2;
+    }
+
+    .speed-row {
+      display: grid;
+      grid-template-columns: minmax(100px, 1fr) 72px;
+      gap: 8px;
+      align-items: center;
+    }
+
+    .range {
+      width: 100%;
+      accent-color: var(--focus);
+    }
+
+    .file-input {
+      width: 100%;
+      min-height: 36px;
+      color: var(--muted);
+      font-size: 13px;
+    }
+
+    .path-status {
+      align-self: center;
+      min-height: 36px;
+      display: flex;
+      align-items: center;
+      color: var(--muted);
+      font-size: 12px;
+      line-height: 1.25;
+      overflow-wrap: anywhere;
+    }
+
+    .content {
+      width: min(1520px, 100%);
+      margin: 0 auto;
+      padding: 14px 18px 20px;
+      display: grid;
+      grid-template-columns: minmax(300px, 420px) minmax(0, 1fr);
+      gap: 14px;
+    }
+
+    .motor-stack {
+      display: grid;
+      align-content: start;
+      gap: 12px;
+      min-width: 0;
+    }
+
+    .motor-card {
+      min-width: 0;
+      padding: 14px;
+      border: 1px solid var(--border);
+      border-left-width: 6px;
+      border-radius: 8px;
+      background: var(--panel);
+      box-shadow: var(--shadow);
+    }
+
+    .motor-card[data-motor="A"] {
+      border-left-color: var(--motor-a);
+    }
+
+    .motor-card[data-motor="B"] {
+      border-left-color: var(--motor-b);
+    }
+
+    .motor-head {
+      display: flex;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 10px;
+      margin-bottom: 12px;
+    }
+
+    .motor-title {
+      margin: 0;
+      font-size: 16px;
+      line-height: 1.15;
+      letter-spacing: 0;
+    }
+
+    .pinline {
+      margin-top: 4px;
+      color: var(--muted);
+      font-size: 12px;
+      line-height: 1.3;
+      overflow-wrap: anywhere;
+    }
+
+    .badge {
+      min-width: 82px;
+      padding: 5px 8px;
+      border-radius: 6px;
+      background: var(--panel-soft);
+      color: var(--muted);
+      text-align: center;
+      font-size: 12px;
+      font-weight: 780;
+      line-height: 1;
+      white-space: nowrap;
+    }
+
+    .badge.running-a {
+      background: var(--motor-a-soft);
+      color: var(--motor-a);
+    }
+
+    .badge.running-b {
+      background: var(--motor-b-soft);
+      color: var(--motor-b);
+    }
+
+    .metrics {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 8px;
+    }
+
+    .metric {
+      min-height: 76px;
+      padding: 10px;
+      border: 1px solid var(--border);
+      border-radius: 7px;
+      background: var(--panel-soft);
+    }
+
+    .metric.wide {
+      grid-column: 1 / -1;
+    }
+
+    .metric-label {
       display: flex;
       align-items: center;
       justify-content: space-between;
       gap: 8px;
-      min-height: 22px;
-    }
-
-    .metric label {
-      display: flex;
-      align-items: center;
-      gap: 8px;
       color: var(--muted);
-      font-size: 13px;
-      font-weight: 700;
-      line-height: 1;
-      cursor: pointer;
-    }
-
-    .metric input {
-      width: 16px;
-      height: 16px;
-      margin: 0;
-      accent-color: var(--focus);
-    }
-
-    .value {
-      margin-top: 8px;
-      font-variant-numeric: tabular-nums;
-      font-size: clamp(24px, 3.5vw, 36px);
+      font-size: 12px;
       font-weight: 760;
       line-height: 1;
+    }
+
+    .metric-value {
+      margin-top: 9px;
+      font-size: clamp(22px, 3vw, 31px);
+      font-weight: 790;
+      line-height: 1;
+      letter-spacing: 0;
+      font-variant-numeric: tabular-nums;
       overflow-wrap: anywhere;
     }
 
     .unit {
       color: var(--muted);
-      font-size: 14px;
-      font-weight: 650;
+      font-size: 12px;
+      font-weight: 720;
     }
 
     .chart-panel {
       min-width: 0;
-      min-height: 520px;
+      min-height: 590px;
       display: grid;
-      grid-template-rows: minmax(360px, 1fr) auto;
+      grid-template-rows: minmax(390px, 1fr) auto;
       border: 1px solid var(--border);
       border-radius: 8px;
       background: var(--panel);
@@ -283,21 +404,20 @@
 
     .chart-wrap {
       position: relative;
-      min-height: 360px;
+      min-height: 390px;
     }
 
     canvas {
       display: block;
       width: 100%;
       height: 100%;
-      min-height: 360px;
+      min-height: 390px;
     }
 
     .footer {
-      min-height: 42px;
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
+      min-height: 72px;
+      display: grid;
+      grid-template-columns: 1fr auto;
       gap: 12px;
       padding: 10px 14px;
       border-top: 1px solid var(--border);
@@ -306,8 +426,65 @@
       font-variant-numeric: tabular-nums;
     }
 
+    .series-toggles {
+      display: flex;
+      align-items: center;
+      gap: 9px;
+      flex-wrap: wrap;
+    }
+
+    .series-toggle {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      min-height: 28px;
+      color: var(--muted);
+      font-size: 12px;
+      font-weight: 720;
+      cursor: pointer;
+    }
+
+    .series-toggle input {
+      width: 15px;
+      height: 15px;
+      margin: 0;
+      accent-color: var(--focus);
+    }
+
+    .footer-stats {
+      display: flex;
+      align-items: center;
+      justify-content: flex-end;
+      gap: 14px;
+      flex-wrap: wrap;
+    }
+
     .footer strong {
       color: var(--ink);
+    }
+
+    @media (max-width: 1020px) {
+      .motor-controls,
+      .force-controls,
+      .path-controls {
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+      }
+
+      .panel-title {
+        grid-column: 1 / -1;
+      }
+
+      .speed-field {
+        grid-column: span 2;
+      }
+
+      .content {
+        grid-template-columns: 1fr;
+      }
+
+      .motor-stack {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+      }
     }
 
     @media (max-width: 760px) {
@@ -316,59 +493,65 @@
         flex-direction: column;
       }
 
-      .controls {
+      .top-actions {
         justify-content: flex-start;
       }
 
-      .content {
-        grid-template-columns: 1fr;
-        padding: 12px;
-      }
-
-      .run-controls {
+      .run-strip {
         grid-template-columns: 1fr;
         padding: 12px 12px 0;
       }
 
-      .force-controls {
+      .motor-controls,
+      .force-controls,
+      .path-controls {
         grid-template-columns: repeat(2, minmax(0, 1fr));
       }
 
-      .readouts {
-        grid-template-columns: repeat(3, minmax(0, 1fr));
+      .speed-field {
+        grid-column: 1 / -1;
       }
 
-      .metric {
-        min-height: 78px;
-        padding: 11px;
+      .content {
+        padding: 12px;
       }
 
-      .metric label {
-        font-size: 12px;
+      .motor-stack {
+        grid-template-columns: 1fr;
       }
 
       .chart-panel {
-        min-height: 420px;
+        min-height: 460px;
+      }
+
+      .footer {
+        grid-template-columns: 1fr;
+      }
+
+      .footer-stats {
+        justify-content: flex-start;
       }
     }
 
     @media (max-width: 520px) {
-      .controls,
+      .top-actions,
       .button,
       .select {
         width: 100%;
       }
 
-      .force-controls {
+      .motor-controls,
+      .force-controls,
+      .path-controls {
         grid-template-columns: 1fr;
       }
 
-      .readouts {
-        grid-template-columns: 1fr;
+      .speed-row {
+        grid-template-columns: 1fr 74px;
       }
 
-      .chart-panel {
-        min-height: 380px;
+      .metrics {
+        grid-template-columns: 1fr;
       }
     }
   </style>
@@ -377,63 +560,141 @@
   <main class="app">
     <header class="topbar">
       <div class="brand">
-        <h1 class="title">SpiRobs Current Plotter</h1>
+        <h1 class="title">SpiRobs Motor Dashboard</h1>
         <div class="status" id="status">Disconnected</div>
       </div>
-      <div class="controls">
+      <div class="top-actions">
         <button class="button primary" id="connectButton" type="button">Connect</button>
         <button class="button" id="pauseButton" type="button" disabled>Pause</button>
         <button class="button" id="clearButton" type="button">Clear</button>
-        <select class="select" id="windowSelect" aria-label="Time window">
-        </select>
+        <select class="select" id="windowSelect" aria-label="Time window"></select>
       </div>
     </header>
 
-    <section class="run-controls" aria-label="Force control">
+    <section class="run-strip" aria-label="Motor run controls">
       <button class="stop-button" id="stopButton" type="button" disabled>STOP</button>
-      <div class="force-controls">
-        <button class="button start" id="startButton" type="button" disabled>Start</button>
-        <div class="field">
-          <label for="targetInput">Target A</label>
-          <input class="input" id="targetInput" type="number" disabled>
+      <div class="control-stack">
+        <div class="motor-controls">
+          <div class="panel-title">Manual</div>
+          <div class="field">
+            <label for="modeSelect">Mode</label>
+            <select class="select" id="modeSelect" disabled>
+              <option value="a">Motor A</option>
+              <option value="b">Motor B</option>
+              <option value="both">Both</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="directionSelect">Action</label>
+            <select class="select" id="directionSelect" disabled>
+              <option value="pull">Pull</option>
+              <option value="release">Release</option>
+            </select>
+          </div>
+          <div class="field speed-field">
+            <label for="speedRange">PWM</label>
+            <div class="speed-row">
+              <input class="range" id="speedRange" type="range" min="0" max="80" step="1" disabled>
+              <input class="input" id="speedInput" type="number" min="0" max="80" step="1" disabled>
+            </div>
+          </div>
+          <button class="button start" id="startButton" type="button" disabled>Start</button>
+          <button class="button" id="applyButton" type="button" disabled>Apply</button>
         </div>
-        <div class="field">
-          <label for="limitInput">Limit A</label>
-          <input class="input" id="limitInput" type="number" disabled>
+
+        <div class="force-controls">
+          <div class="panel-title">Force</div>
+          <div class="field">
+            <label for="forceAInput">Pull A</label>
+            <input class="input" id="forceAInput" type="number" disabled>
+          </div>
+          <div class="field">
+            <label for="forceBInput">Pull B</label>
+            <input class="input" id="forceBInput" type="number" disabled>
+          </div>
+          <div class="field">
+            <label for="forceLimitAInput">Limit A</label>
+            <input class="input" id="forceLimitAInput" type="number" disabled>
+          </div>
+          <div class="field">
+            <label for="forceLimitBInput">Limit B</label>
+            <input class="input" id="forceLimitBInput" type="number" disabled>
+          </div>
+          <button class="button start" id="startForceButton" type="button" disabled>Start</button>
+          <button class="button" id="applyForceButton" type="button" disabled>Apply</button>
         </div>
-        <button class="button" id="applyButton" type="button" disabled>Apply</button>
+
+        <div class="path-controls">
+          <div class="panel-title">Path</div>
+          <div class="field">
+            <label for="pathFileInput">File</label>
+            <input class="file-input" id="pathFileInput" type="file" accept=".json,.csv,text/csv,application/json" disabled>
+          </div>
+          <button class="button start" id="playPathButton" type="button" disabled>Play</button>
+          <button class="button" id="pausePathButton" type="button" disabled>Pause</button>
+          <button class="button" id="stopPathButton" type="button" disabled>Stop</button>
+          <button class="button" id="samplePathButton" type="button">Sample</button>
+          <div class="path-status" id="pathStatus">No path loaded</div>
+        </div>
       </div>
     </section>
 
     <section class="content">
-      <aside class="readouts" aria-label="Current readouts">
-        <article class="metric" data-series="raw_A">
-          <div class="metric-header">
-            <label><input type="checkbox" data-toggle="raw_A" checked>Raw</label>
-            <span class="unit">A</span>
+      <aside class="motor-stack" aria-label="Motor readouts">
+        <article class="motor-card" data-motor="A">
+          <div class="motor-head">
+            <div>
+              <h2 class="motor-title">Motor A</h2>
+              <div class="pinline" id="pinsA">PWM D25 / DIR D26 / sensor D34</div>
+            </div>
+            <span class="badge" id="stateA">Stopped</span>
           </div>
-          <div class="value" id="rawValue">--</div>
+          <div class="metrics">
+            <div class="metric">
+              <div class="metric-label"><span>Force</span><span class="unit">A</span></div>
+              <div class="metric-value" id="filteredAValue">--</div>
+            </div>
+            <div class="metric">
+              <div class="metric-label"><span>Raw</span><span class="unit">A</span></div>
+              <div class="metric-value" id="rawAValue">--</div>
+            </div>
+            <div class="metric">
+              <div class="metric-label"><span>Target</span><span class="unit">A</span></div>
+              <div class="metric-value" id="absAValue">--</div>
+            </div>
+            <div class="metric">
+              <div class="metric-label"><span>PWM</span><span class="unit">cmd</span></div>
+              <div class="metric-value" id="pwmAValue">0</div>
+            </div>
+          </div>
         </article>
-        <article class="metric" data-series="target_A">
-          <div class="metric-header">
-            <label><input type="checkbox" data-toggle="target_A" checked>Target</label>
-            <span class="unit">A</span>
+
+        <article class="motor-card" data-motor="B">
+          <div class="motor-head">
+            <div>
+              <h2 class="motor-title">Motor B</h2>
+              <div class="pinline" id="pinsB">PWM D12 / DIR D14 / sensor D27</div>
+            </div>
+            <span class="badge" id="stateB">Stopped</span>
           </div>
-          <div class="value" id="targetValue">--</div>
-        </article>
-        <article class="metric" data-series="filtered_A">
-          <div class="metric-header">
-            <label><input type="checkbox" data-toggle="filtered_A" checked>Filtered</label>
-            <span class="unit">A</span>
+          <div class="metrics">
+            <div class="metric">
+              <div class="metric-label"><span>Force</span><span class="unit">A</span></div>
+              <div class="metric-value" id="filteredBValue">--</div>
+            </div>
+            <div class="metric">
+              <div class="metric-label"><span>Raw</span><span class="unit">A</span></div>
+              <div class="metric-value" id="rawBValue">--</div>
+            </div>
+            <div class="metric">
+              <div class="metric-label"><span>Target</span><span class="unit">A</span></div>
+              <div class="metric-value" id="absBValue">--</div>
+            </div>
+            <div class="metric">
+              <div class="metric-label"><span>PWM</span><span class="unit">cmd</span></div>
+              <div class="metric-value" id="pwmBValue">0</div>
+            </div>
           </div>
-          <div class="value" id="filteredValue">--</div>
-        </article>
-        <article class="metric" data-series="abs_A">
-          <div class="metric-header">
-            <label><input type="checkbox" data-toggle="abs_A" checked>Absolute</label>
-            <span class="unit">A</span>
-          </div>
-          <div class="value" id="absValue">--</div>
         </article>
       </aside>
 
@@ -442,9 +703,12 @@
           <canvas id="chart" aria-label="Live current plot"></canvas>
         </div>
         <div class="footer">
-          <span>Samples: <strong id="sampleCount">0</strong></span>
-          <span>Rate: <strong id="sampleRate">-- Hz</strong></span>
-          <span>Window: <strong id="windowLabel">30 s</strong></span>
+          <div class="series-toggles" id="seriesToggles"></div>
+          <div class="footer-stats">
+            <span>Samples: <strong id="sampleCount">0</strong></span>
+            <span>Rate: <strong id="sampleRate">-- Hz</strong></span>
+            <span>Window: <strong id="windowLabel">30 s</strong></span>
+          </div>
         </div>
       </section>
     </section>
@@ -457,15 +721,43 @@
       openRetryDelayMs: 450,
     };
 
-    const CONTROL_CONFIG = {
-      defaultTargetA: 0.00,
-      defaultLimitA: 0.03,
-      maxAllowedCurrentA: 3.00,
-      targetStepA: 0.01,
-      minimumActiveTargetA: 0.000,
+    const MOTOR_CONFIG = {
+      defaultPwm: 25,
+      maxPwm: 80,
       heartbeatPeriodMs: 200,
+    };
+
+    const FORCE_CONFIG = {
+      defaultTargetA: 0.00,
+      defaultLimitA: 0.90,
+      maxAllowedForceA: 5.00,
+      targetStepA: 0.01,
       commandPrecision: 3,
       inputPrecision: 2,
+      pathSendPeriodMs: 50,
+    };
+
+    const SAMPLE_FORCE_PATH = {
+      name: "two motor low force smoke test",
+      units: "A",
+      steps: [
+        { type: "hold", duration_s: 1.0, force_A: 0.00, force_B: 0.00 },
+        { type: "ramp", duration_s: 3.0, to_A: 0.55, to_B: 0.55 },
+        { type: "hold", duration_s: 1.5, force_A: 0.55, force_B: 0.55 },
+        { type: "ramp", duration_s: 2.0, to_A: 0.70, to_B: 0.70 },
+        { type: "wait_until", force_A: 0.75, force_B: 0.75, until_A: 0.60, until_B: 0.60, timeout_s: 4.0 },
+        { type: "hold", duration_s: 1.0, force_A: 0.65, force_B: 0.65 },
+        { type: "ramp", duration_s: 2.0, to_A: 0.00, to_B: 0.00 },
+      ],
+    };
+
+    const PIN_CONFIG = {
+      motorAPwmPin: 25,
+      motorADirPin: 26,
+      motorBPwmPin: 12,
+      motorBDirPin: 14,
+      sensorAPin: 34,
+      sensorBPin: 27,
     };
 
     const CHART_CONFIG = {
@@ -485,10 +777,12 @@
     };
 
     const SERIES = [
-      { key: "raw_A", label: "Raw", color: "#2f6fed" },
-      { key: "target_A", label: "Target", color: "#111827" },
-      { key: "filtered_A", label: "Filtered", color: "#138a5b" },
-      { key: "abs_A", label: "Absolute", color: "#d04d2f" },
+      { key: "pull_A", label: "A force", color: "#2465d9", width: 2.7, defaultEnabled: true },
+      { key: "target_A", label: "A target", color: "#0f2f6f", width: 1.8, defaultEnabled: true },
+      { key: "pull_B", label: "B force", color: "#078579", width: 2.7, defaultEnabled: true },
+      { key: "target_B", label: "B target", color: "#07564f", width: 1.8, defaultEnabled: true },
+      { key: "raw_A", label: "A raw", color: "#7ea1e6", width: 1.4, defaultEnabled: false },
+      { key: "raw_B", label: "B raw", color: "#68bdb5", width: 1.4, defaultEnabled: false },
     ];
 
     const state = {
@@ -504,10 +798,25 @@
       pauseStartedAt: 0,
       buffer: "",
       samples: [],
+      latest: {},
       lastSampleTime: 0,
       rates: [],
-      enabled: new Set(SERIES.map((series) => series.key)),
+      enabled: new Set(SERIES.filter((series) => series.defaultEnabled).map((series) => series.key)),
       windowSeconds: CHART_CONFIG.defaultWindowSeconds,
+      path: null,
+      pathFileName: "",
+      pathPlaying: false,
+      pathPaused: false,
+      pathIndex: 0,
+      pathStartedAt: 0,
+      pathPauseStartedAt: 0,
+      pathStepStartedAt: 0,
+      pathStepStartA: 0,
+      pathStepStartB: 0,
+      pathLastSendAt: 0,
+      pathLastTargetA: 0,
+      pathLastTargetB: 0,
+      pathSending: false,
     };
 
     const elements = {
@@ -518,17 +827,40 @@
       startButton: document.querySelector("#startButton"),
       stopButton: document.querySelector("#stopButton"),
       applyButton: document.querySelector("#applyButton"),
-      targetInput: document.querySelector("#targetInput"),
-      limitInput: document.querySelector("#limitInput"),
+      startForceButton: document.querySelector("#startForceButton"),
+      applyForceButton: document.querySelector("#applyForceButton"),
+      forceAInput: document.querySelector("#forceAInput"),
+      forceBInput: document.querySelector("#forceBInput"),
+      forceLimitAInput: document.querySelector("#forceLimitAInput"),
+      forceLimitBInput: document.querySelector("#forceLimitBInput"),
+      pathFileInput: document.querySelector("#pathFileInput"),
+      playPathButton: document.querySelector("#playPathButton"),
+      pausePathButton: document.querySelector("#pausePathButton"),
+      stopPathButton: document.querySelector("#stopPathButton"),
+      samplePathButton: document.querySelector("#samplePathButton"),
+      pathStatus: document.querySelector("#pathStatus"),
+      modeSelect: document.querySelector("#modeSelect"),
+      directionSelect: document.querySelector("#directionSelect"),
+      speedRange: document.querySelector("#speedRange"),
+      speedInput: document.querySelector("#speedInput"),
       windowSelect: document.querySelector("#windowSelect"),
       status: document.querySelector("#status"),
-      rawValue: document.querySelector("#rawValue"),
-      targetValue: document.querySelector("#targetValue"),
-      filteredValue: document.querySelector("#filteredValue"),
-      absValue: document.querySelector("#absValue"),
+      pinsA: document.querySelector("#pinsA"),
+      pinsB: document.querySelector("#pinsB"),
+      stateA: document.querySelector("#stateA"),
+      stateB: document.querySelector("#stateB"),
+      rawAValue: document.querySelector("#rawAValue"),
+      filteredAValue: document.querySelector("#filteredAValue"),
+      absAValue: document.querySelector("#absAValue"),
+      pwmAValue: document.querySelector("#pwmAValue"),
+      rawBValue: document.querySelector("#rawBValue"),
+      filteredBValue: document.querySelector("#filteredBValue"),
+      absBValue: document.querySelector("#absBValue"),
+      pwmBValue: document.querySelector("#pwmBValue"),
       sampleCount: document.querySelector("#sampleCount"),
       sampleRate: document.querySelector("#sampleRate"),
       windowLabel: document.querySelector("#windowLabel"),
+      seriesToggles: document.querySelector("#seriesToggles"),
     };
 
     const ctx = elements.canvas.getContext("2d");
@@ -537,28 +869,102 @@
       elements.status.textContent = message;
     }
 
-    function applyControlConfigToInputs(resetValues = false) {
-      elements.targetInput.min = String(-CONTROL_CONFIG.maxAllowedCurrentA);
-      elements.targetInput.max = String(CONTROL_CONFIG.maxAllowedCurrentA);
-      elements.targetInput.step = String(CONTROL_CONFIG.targetStepA);
+    function clampNumber(value, min, max) {
+      const fallback = Number.isFinite(value) ? value : min;
+      return Math.min(max, Math.max(min, fallback));
+    }
 
-      elements.limitInput.min = String(0);
-      elements.limitInput.max = String(CONTROL_CONFIG.maxAllowedCurrentA);
-      elements.limitInput.step = String(CONTROL_CONFIG.targetStepA);
+    function formatValue(value) {
+      return Number.isFinite(value) ? value.toFixed(3) : "--";
+    }
+
+    function formatPwm(value) {
+      return Number.isFinite(value) ? String(Math.round(value)) : "0";
+    }
+
+    function updatePinLabels() {
+      elements.pinsA.textContent = `PWM D${PIN_CONFIG.motorAPwmPin} / DIR D${PIN_CONFIG.motorADirPin} / sensor D${PIN_CONFIG.sensorAPin}`;
+      elements.pinsB.textContent = `PWM D${PIN_CONFIG.motorBPwmPin} / DIR D${PIN_CONFIG.motorBDirPin} / sensor D${PIN_CONFIG.sensorBPin}`;
+    }
+
+    function applyMotorConfigToInputs(resetValues = false) {
+      elements.speedRange.max = String(MOTOR_CONFIG.maxPwm);
+      elements.speedInput.max = String(MOTOR_CONFIG.maxPwm);
 
       if (resetValues) {
-        elements.targetInput.value = CONTROL_CONFIG.defaultTargetA.toFixed(CONTROL_CONFIG.inputPrecision);
-        elements.limitInput.value = CONTROL_CONFIG.defaultLimitA.toFixed(CONTROL_CONFIG.inputPrecision);
-      } else {
-        const currentLimit = clampNumber(Number.parseFloat(elements.limitInput.value), 0, CONTROL_CONFIG.maxAllowedCurrentA);
-        const currentTarget = clampNumber(Number.parseFloat(elements.targetInput.value), -currentLimit, currentLimit);
-        elements.limitInput.value = currentLimit.toFixed(CONTROL_CONFIG.inputPrecision);
-        elements.targetInput.value = currentTarget.toFixed(CONTROL_CONFIG.inputPrecision);
+        elements.speedRange.value = String(MOTOR_CONFIG.defaultPwm);
+        elements.speedInput.value = String(MOTOR_CONFIG.defaultPwm);
+        return;
       }
+
+      const pwm = Math.round(clampNumber(Number.parseFloat(elements.speedInput.value), 0, MOTOR_CONFIG.maxPwm));
+      elements.speedRange.value = String(pwm);
+      elements.speedInput.value = String(pwm);
+    }
+
+    function applyForceConfigToInputs(resetValues = false) {
+      for (const input of [elements.forceAInput, elements.forceBInput]) {
+        input.min = "0";
+        input.max = String(FORCE_CONFIG.maxAllowedForceA);
+        input.step = String(FORCE_CONFIG.targetStepA);
+      }
+
+      for (const input of [elements.forceLimitAInput, elements.forceLimitBInput]) {
+        input.min = "0";
+        input.max = String(FORCE_CONFIG.maxAllowedForceA);
+        input.step = String(FORCE_CONFIG.targetStepA);
+      }
+
+      if (resetValues) {
+        elements.forceAInput.value = FORCE_CONFIG.defaultTargetA.toFixed(FORCE_CONFIG.inputPrecision);
+        elements.forceBInput.value = FORCE_CONFIG.defaultTargetA.toFixed(FORCE_CONFIG.inputPrecision);
+        elements.forceLimitAInput.value = FORCE_CONFIG.defaultLimitA.toFixed(FORCE_CONFIG.inputPrecision);
+        elements.forceLimitBInput.value = FORCE_CONFIG.defaultLimitA.toFixed(FORCE_CONFIG.inputPrecision);
+        return;
+      }
+
+      const limitA = clampNumber(Number.parseFloat(elements.forceLimitAInput.value), 0, FORCE_CONFIG.maxAllowedForceA);
+      const limitB = clampNumber(Number.parseFloat(elements.forceLimitBInput.value), 0, FORCE_CONFIG.maxAllowedForceA);
+      const targetA = clampNumber(Number.parseFloat(elements.forceAInput.value), 0, limitA);
+      const targetB = clampNumber(Number.parseFloat(elements.forceBInput.value), 0, limitB);
+      elements.forceLimitAInput.value = limitA.toFixed(FORCE_CONFIG.inputPrecision);
+      elements.forceLimitBInput.value = limitB.toFixed(FORCE_CONFIG.inputPrecision);
+      elements.forceAInput.value = targetA.toFixed(FORCE_CONFIG.inputPrecision);
+      elements.forceBInput.value = targetB.toFixed(FORCE_CONFIG.inputPrecision);
+    }
+
+    function renderSeriesToggles() {
+      const toggles = SERIES.map((series) => {
+        const label = document.createElement("label");
+        label.className = "series-toggle";
+
+        const input = document.createElement("input");
+        input.type = "checkbox";
+        input.checked = state.enabled.has(series.key);
+        input.dataset.toggle = series.key;
+        input.addEventListener("change", () => {
+          if (input.checked) {
+            state.enabled.add(series.key);
+          } else {
+            state.enabled.delete(series.key);
+          }
+        });
+
+        const text = document.createElement("span");
+        text.textContent = series.label;
+
+        label.append(input, text);
+        return label;
+      });
+
+      elements.seriesToggles.replaceChildren(...toggles);
     }
 
     function initializeControls() {
-      applyControlConfigToInputs(true);
+      applyMotorConfigToInputs(true);
+      applyForceConfigToInputs(true);
+      updatePinLabels();
+      renderSeriesToggles();
 
       const windowOptions = CHART_CONFIG.windowOptionsSeconds.map((seconds) => {
         const option = document.createElement("option");
@@ -586,32 +992,65 @@
     function handleConfigLine(line) {
       const fields = parseFields(line);
 
-      if (Number.isFinite(fields.max_A)) {
-        CONTROL_CONFIG.maxAllowedCurrentA = fields.max_A;
+      if (Number.isFinite(fields.max_pwm)) {
+        MOTOR_CONFIG.maxPwm = Math.max(1, Math.round(fields.max_pwm));
+      }
+      if (Number.isFinite(fields.default_pwm)) {
+        MOTOR_CONFIG.defaultPwm = Math.round(clampNumber(fields.default_pwm, 0, MOTOR_CONFIG.maxPwm));
+      }
+      if (Number.isFinite(fields.max_force_A)) {
+        FORCE_CONFIG.maxAllowedForceA = fields.max_force_A;
       }
       if (Number.isFinite(fields.default_limit_A)) {
-        CONTROL_CONFIG.defaultLimitA = fields.default_limit_A;
+        FORCE_CONFIG.defaultLimitA = fields.default_limit_A;
       }
       if (Number.isFinite(fields.default_target_A)) {
-        CONTROL_CONFIG.defaultTargetA = fields.default_target_A;
+        FORCE_CONFIG.defaultTargetA = fields.default_target_A;
       }
       if (Number.isFinite(fields.step_A)) {
-        CONTROL_CONFIG.targetStepA = fields.step_A;
+        FORCE_CONFIG.targetStepA = fields.step_A;
       }
-      if (Number.isFinite(fields.min_active_A)) {
-        CONTROL_CONFIG.minimumActiveTargetA = fields.min_active_A;
+      if (Number.isFinite(fields.motor_A_pwm_pin)) {
+        PIN_CONFIG.motorAPwmPin = Math.round(fields.motor_A_pwm_pin);
+      }
+      if (Number.isFinite(fields.motor_A_dir_pin)) {
+        PIN_CONFIG.motorADirPin = Math.round(fields.motor_A_dir_pin);
+      }
+      if (Number.isFinite(fields.motor_B_pwm_pin)) {
+        PIN_CONFIG.motorBPwmPin = Math.round(fields.motor_B_pwm_pin);
+      }
+      if (Number.isFinite(fields.motor_B_dir_pin)) {
+        PIN_CONFIG.motorBDirPin = Math.round(fields.motor_B_dir_pin);
+      }
+      if (Number.isFinite(fields.sensor_A_pin)) {
+        PIN_CONFIG.sensorAPin = Math.round(fields.sensor_A_pin);
+      }
+      if (Number.isFinite(fields.sensor_B_pin)) {
+        PIN_CONFIG.sensorBPin = Math.round(fields.sensor_B_pin);
       }
 
-      applyControlConfigToInputs(true);
-      setStatus(`Firmware config loaded: max ${CONTROL_CONFIG.maxAllowedCurrentA.toFixed(CONTROL_CONFIG.inputPrecision)} A`);
+      applyMotorConfigToInputs(false);
+      applyForceConfigToInputs(false);
+      updatePinLabels();
+      setStatus(`Firmware config loaded: max PWM ${MOTOR_CONFIG.maxPwm}, max force ${FORCE_CONFIG.maxAllowedForceA.toFixed(FORCE_CONFIG.inputPrecision)} A`);
     }
 
     function setControlInputsEnabled(enabled) {
       elements.startButton.disabled = !enabled;
       elements.stopButton.disabled = !enabled;
       elements.applyButton.disabled = !enabled;
-      elements.targetInput.disabled = !enabled;
-      elements.limitInput.disabled = !enabled;
+      elements.startForceButton.disabled = !enabled;
+      elements.applyForceButton.disabled = !enabled;
+      elements.forceAInput.disabled = !enabled;
+      elements.forceBInput.disabled = !enabled;
+      elements.forceLimitAInput.disabled = !enabled;
+      elements.forceLimitBInput.disabled = !enabled;
+      elements.pathFileInput.disabled = !enabled;
+      elements.modeSelect.disabled = !enabled;
+      elements.directionSelect.disabled = !enabled;
+      elements.speedRange.disabled = !enabled;
+      elements.speedInput.disabled = !enabled;
+      updatePathControls(enabled);
     }
 
     function delay(ms) {
@@ -626,8 +1065,11 @@
       elements.connectButton.classList.add("primary");
       elements.connectButton.disabled = false;
       elements.pauseButton.disabled = true;
+      state.pathPlaying = false;
+      state.pathPaused = false;
       setControlInputsEnabled(false);
       setStatus(message);
+      updateMotorBadges({});
     }
 
     function stopHeartbeat() {
@@ -663,25 +1105,81 @@
         if (state.connected && !state.disconnecting) {
           sendCommand("hb").catch((error) => setStatus(`Heartbeat failed: ${error.message}`));
         }
-      }, CONTROL_CONFIG.heartbeatPeriodMs);
+      }, MOTOR_CONFIG.heartbeatPeriodMs);
     }
 
-    function clampNumber(value, min, max) {
-      return Math.min(max, Math.max(min, value));
+    function selectedPwm() {
+      const pwm = Math.round(clampNumber(Number.parseFloat(elements.speedInput.value), 0, MOTOR_CONFIG.maxPwm));
+      elements.speedInput.value = String(pwm);
+      elements.speedRange.value = String(pwm);
+      return elements.directionSelect.value === "release" ? -pwm : pwm;
+    }
+
+    async function applyMotorSettings() {
+      const mode = elements.modeSelect.value;
+      const pwm = selectedPwm();
+
+      stopPathPlayback(false);
+      await sendCommand("mode pwm");
+      await sendCommand(`sel ${mode}`);
+      await sendCommand(`pwm ${pwm}`);
+      const action = elements.directionSelect.value === "release" ? "release" : "pull";
+      setStatus(`Settings sent: ${mode.toUpperCase()} ${action} at PWM ${Math.abs(pwm)}`);
+    }
+
+    async function startMotorTest() {
+      await applyMotorSettings();
+      await sendCommand("start");
+      setStatus("Motor test started");
+    }
+
+    async function stopMotorTest() {
+      stopPathPlayback(false);
+      await sendCommand("stop");
+      setStatus("Motors stopped");
+    }
+
+    function currentForceSettings() {
+      const limitA = clampNumber(Number.parseFloat(elements.forceLimitAInput.value), 0, FORCE_CONFIG.maxAllowedForceA);
+      const limitB = clampNumber(Number.parseFloat(elements.forceLimitBInput.value), 0, FORCE_CONFIG.maxAllowedForceA);
+      const targetA = clampNumber(Number.parseFloat(elements.forceAInput.value), 0, limitA);
+      const targetB = clampNumber(Number.parseFloat(elements.forceBInput.value), 0, limitB);
+
+      elements.forceLimitAInput.value = limitA.toFixed(FORCE_CONFIG.inputPrecision);
+      elements.forceLimitBInput.value = limitB.toFixed(FORCE_CONFIG.inputPrecision);
+      elements.forceAInput.value = targetA.toFixed(FORCE_CONFIG.inputPrecision);
+      elements.forceBInput.value = targetB.toFixed(FORCE_CONFIG.inputPrecision);
+
+      return { targetA, targetB, limitA, limitB };
+    }
+
+    async function sendForceTargets(targetA, targetB, updateInputs = true) {
+      const limitA = clampNumber(Number.parseFloat(elements.forceLimitAInput.value), 0, FORCE_CONFIG.maxAllowedForceA);
+      const limitB = clampNumber(Number.parseFloat(elements.forceLimitBInput.value), 0, FORCE_CONFIG.maxAllowedForceA);
+      const clampedA = clampNumber(targetA, 0, limitA);
+      const clampedB = clampNumber(targetB, 0, limitB);
+      if (updateInputs) {
+        elements.forceAInput.value = clampedA.toFixed(FORCE_CONFIG.inputPrecision);
+        elements.forceBInput.value = clampedB.toFixed(FORCE_CONFIG.inputPrecision);
+      }
+      await sendCommand(`force ${clampedA.toFixed(FORCE_CONFIG.commandPrecision)} ${clampedB.toFixed(FORCE_CONFIG.commandPrecision)}`);
     }
 
     async function applyForceSettings() {
-      const limit = clampNumber(Number.parseFloat(elements.limitInput.value), 0, CONTROL_CONFIG.maxAllowedCurrentA);
-      const target = clampNumber(Number.parseFloat(elements.targetInput.value), -limit, limit);
+      stopPathPlayback(false);
+      const settings = currentForceSettings();
 
-      elements.limitInput.value = limit.toFixed(CONTROL_CONFIG.inputPrecision);
-      elements.targetInput.value = target.toFixed(CONTROL_CONFIG.inputPrecision);
+      await sendCommand("mode force");
+      await sendCommand(`limit ${settings.limitA.toFixed(FORCE_CONFIG.commandPrecision)} ${settings.limitB.toFixed(FORCE_CONFIG.commandPrecision)}`);
+      await sendForceTargets(settings.targetA, settings.targetB, false);
+      setStatus(`Force settings sent: A ${settings.targetA.toFixed(FORCE_CONFIG.inputPrecision)} A, B ${settings.targetB.toFixed(FORCE_CONFIG.inputPrecision)} A`);
+    }
 
-      await sendCommand(`limit ${limit.toFixed(CONTROL_CONFIG.commandPrecision)}`);
-      await sendCommand(`t ${target.toFixed(CONTROL_CONFIG.commandPrecision)}`);
-      setStatus(
-        `Settings sent: target ${target.toFixed(CONTROL_CONFIG.inputPrecision)} A, limit ${limit.toFixed(CONTROL_CONFIG.inputPrecision)} A`,
-      );
+    async function startForceControl() {
+      stopPathPlayback(false);
+      await applyForceSettings();
+      await sendCommand("start");
+      setStatus("Force control started");
     }
 
     async function openPortWithRetry(port) {
@@ -717,10 +1215,6 @@
       return state.paused && state.pauseStartedAt > 0 ? state.pauseStartedAt : nowSeconds();
     }
 
-    function formatValue(value) {
-      return Number.isFinite(value) ? value.toFixed(3) : "--";
-    }
-
     function trimSamples() {
       const cutoff = chartNowSeconds() - Math.max(
         state.windowSeconds * CHART_CONFIG.retentionWindowMultiplier,
@@ -735,6 +1229,366 @@
       }
     }
 
+    function updatePathControls(enabled = state.connected && !state.disconnecting) {
+      elements.playPathButton.disabled = !enabled || !state.path || state.pathPlaying;
+      elements.pausePathButton.disabled = !enabled || !state.pathPlaying;
+      elements.stopPathButton.disabled = !enabled || !state.pathPlaying;
+      elements.pausePathButton.textContent = state.pathPaused ? "Resume" : "Pause";
+    }
+
+    function setPathStatus(message) {
+      elements.pathStatus.textContent = message;
+    }
+
+    function normalizedHeader(value) {
+      return value.trim().toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^_|_$/g, "");
+    }
+
+    function numberFrom(value, fallback = NaN) {
+      const parsed = Number.parseFloat(value);
+      return Number.isFinite(parsed) ? parsed : fallback;
+    }
+
+    function pickNumber(source, keys, fallback = NaN) {
+      for (const key of keys) {
+        if (Number.isFinite(source[key])) {
+          return source[key];
+        }
+      }
+      return fallback;
+    }
+
+    function normalizePoint(point) {
+      const timeS = pickNumber(point, ["time_s", "t_s", "seconds", "time", "t"], NaN);
+      const timeMs = pickNumber(point, ["time_ms", "ms"], NaN);
+      return {
+        time: Number.isFinite(timeS) ? timeS : timeMs / 1000,
+        forceA: pickNumber(point, ["force_A", "force_a", "forceA", "a", "motor_A", "motor_a", "motorA"], 0),
+        forceB: pickNumber(point, ["force_B", "force_b", "forceB", "b", "motor_B", "motor_b", "motorB"], 0),
+      };
+    }
+
+    function normalizeTimeline(points) {
+      const normalized = points.map(normalizePoint).filter((point) => Number.isFinite(point.time));
+      normalized.sort((left, right) => left.time - right.time);
+
+      if (normalized.length < 2) {
+        throw new Error("Timeline paths need at least two timed points.");
+      }
+
+      if (normalized[0].time > 0) {
+        normalized.unshift({ ...normalized[0], time: 0 });
+      }
+
+      return {
+        kind: "timeline",
+        points: normalized,
+        duration: normalized[normalized.length - 1].time,
+      };
+    }
+
+    function parseCsvPath(text) {
+      const lines = text.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
+      if (lines.length < 2) {
+        throw new Error("CSV paths need a header and at least two points.");
+      }
+
+      const separator = lines[0].includes(";") ? ";" : lines[0].includes("\t") ? "\t" : ",";
+      const headers = lines[0].split(separator).map(normalizedHeader);
+      const rows = lines.slice(1).map((line) => {
+        const values = line.split(separator);
+        const row = {};
+        headers.forEach((header, index) => {
+          row[header] = numberFrom(values[index]);
+        });
+        return row;
+      });
+
+      return normalizeTimeline(rows);
+    }
+
+    function parseJsonPath(text) {
+      const data = JSON.parse(text);
+
+      if (Array.isArray(data)) {
+        return normalizeTimeline(data);
+      }
+
+      if (Array.isArray(data.points)) {
+        return { ...normalizeTimeline(data.points), name: data.name ?? "" };
+      }
+
+      if (Array.isArray(data.steps)) {
+        return {
+          kind: "steps",
+          name: data.name ?? "",
+          steps: data.steps.map((step) => ({ ...step })),
+        };
+      }
+
+      throw new Error("JSON paths need either a points array or a steps array.");
+    }
+
+    function describePath(path, fileName) {
+      if (!path) {
+        return "No path loaded";
+      }
+
+      const name = path.name || fileName || "Path";
+      if (path.kind === "timeline") {
+        return `${name}: ${path.points.length} points, ${path.duration.toFixed(1)} s`;
+      }
+
+      return `${name}: ${path.steps.length} steps`;
+    }
+
+    async function loadPathFile(file) {
+      if (!file) {
+        return;
+      }
+
+      try {
+        const text = await file.text();
+        const trimmed = text.trim();
+        const path = file.name.toLowerCase().endsWith(".json") || trimmed.startsWith("{") || trimmed.startsWith("[")
+          ? parseJsonPath(trimmed)
+          : parseCsvPath(trimmed);
+
+        state.path = path;
+        state.pathFileName = file.name;
+        state.pathPlaying = false;
+        state.pathPaused = false;
+        setPathStatus(describePath(path, file.name));
+        updatePathControls();
+      } catch (error) {
+        state.path = null;
+        setPathStatus(`Path load failed: ${error.message}`);
+        updatePathControls();
+      }
+    }
+
+    function downloadSamplePath() {
+      const blob = new Blob([`${JSON.stringify(SAMPLE_FORCE_PATH, null, 2)}\n`], { type: "application/json" });
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = "sample_force_path.json";
+      document.body.append(link);
+      link.click();
+      link.remove();
+      URL.revokeObjectURL(url);
+    }
+
+    async function stopPathPlayback(sendStop = true) {
+      state.pathPlaying = false;
+      state.pathPaused = false;
+      state.pathIndex = 0;
+      state.pathLastSendAt = 0;
+      state.pathStepStartA = 0;
+      state.pathStepStartB = 0;
+      updatePathControls();
+
+      if (sendStop && state.connected) {
+        await sendForceTargets(0, 0, true);
+        await sendCommand("stop");
+      }
+
+      setPathStatus(state.path ? describePath(state.path, state.pathFileName) : "No path loaded");
+    }
+
+    function togglePathPause() {
+      if (!state.pathPlaying) {
+        return;
+      }
+
+      if (state.pathPaused) {
+        const pauseDuration = nowSeconds() - state.pathPauseStartedAt;
+        state.pathStartedAt += pauseDuration;
+        state.pathStepStartedAt += pauseDuration;
+        state.pathPaused = false;
+        state.pathPauseStartedAt = 0;
+      } else {
+        state.pathPaused = true;
+        state.pathPauseStartedAt = nowSeconds();
+      }
+
+      updatePathControls();
+    }
+
+    async function startPathPlayback() {
+      if (!state.path) {
+        setPathStatus("No path loaded");
+        return;
+      }
+
+      if (!state.connected) {
+        setPathStatus("Connect serial first");
+        return;
+      }
+
+      const settings = currentForceSettings();
+      state.pathPlaying = true;
+      state.pathPaused = false;
+      state.pathIndex = 0;
+      state.pathStartedAt = nowSeconds();
+      state.pathStepStartedAt = state.pathStartedAt;
+      state.pathLastSendAt = 0;
+      state.pathLastTargetA = settings.targetA;
+      state.pathLastTargetB = settings.targetB;
+      state.pathStepStartA = settings.targetA;
+      state.pathStepStartB = settings.targetB;
+
+      await sendCommand("mode force");
+      await sendCommand(`limit ${settings.limitA.toFixed(FORCE_CONFIG.commandPrecision)} ${settings.limitB.toFixed(FORCE_CONFIG.commandPrecision)}`);
+      await sendCommand("start");
+      updatePathControls();
+      setPathStatus(`${describePath(state.path, state.pathFileName)} playing`);
+    }
+
+    function timelineTargetAt(path, elapsedS) {
+      if (elapsedS >= path.duration) {
+        return { done: true, targetA: 0, targetB: 0 };
+      }
+
+      let rightIndex = path.points.findIndex((point) => point.time >= elapsedS);
+      if (rightIndex <= 0) {
+        const point = path.points[0];
+        return { done: false, targetA: point.forceA, targetB: point.forceB };
+      }
+
+      const right = path.points[rightIndex];
+      const left = path.points[rightIndex - 1];
+      const span = Math.max(0.001, right.time - left.time);
+      const mix = clampNumber((elapsedS - left.time) / span, 0, 1);
+      return {
+        done: false,
+        targetA: left.forceA + (right.forceA - left.forceA) * mix,
+        targetB: left.forceB + (right.forceB - left.forceB) * mix,
+      };
+    }
+
+    function thresholdReached(measured, threshold) {
+      if (!Number.isFinite(threshold)) {
+        return true;
+      }
+
+      if (!Number.isFinite(measured)) {
+        return false;
+      }
+
+      return measured >= Math.max(0, threshold);
+    }
+
+    function advancePathStep(targetA, targetB, nowS) {
+      state.pathLastTargetA = targetA;
+      state.pathLastTargetB = targetB;
+      state.pathStepStartA = targetA;
+      state.pathStepStartB = targetB;
+      state.pathStepStartedAt = nowS;
+      state.pathIndex += 1;
+    }
+
+    function stepTargetAt(path, nowS) {
+      for (let guard = 0; guard < 10; guard++) {
+        if (state.pathIndex >= path.steps.length) {
+          return { done: true, targetA: 0, targetB: 0 };
+        }
+
+        const step = path.steps[state.pathIndex];
+        const elapsedS = nowS - state.pathStepStartedAt;
+        const type = (step.type ?? "hold").toLowerCase();
+        const durationS = numberFrom(step.duration_s ?? step.duration ?? step.seconds, 0);
+        let targetA = numberFrom(step.force_A ?? step.forceA, state.pathStepStartA);
+        let targetB = numberFrom(step.force_B ?? step.forceB, state.pathStepStartB);
+
+        if (type === "ramp") {
+          const fromA = numberFrom(step.from_A ?? step.fromA, state.pathStepStartA);
+          const fromB = numberFrom(step.from_B ?? step.fromB, state.pathStepStartB);
+          const toA = numberFrom(step.to_A ?? step.toA ?? step.force_A ?? step.forceA, fromA);
+          const toB = numberFrom(step.to_B ?? step.toB ?? step.force_B ?? step.forceB, fromB);
+          const mix = durationS <= 0 ? 1 : clampNumber(elapsedS / durationS, 0, 1);
+          targetA = fromA + (toA - fromA) * mix;
+          targetB = fromB + (toB - fromB) * mix;
+
+          if (durationS <= 0 || elapsedS >= durationS) {
+            advancePathStep(toA, toB, nowS);
+            continue;
+          }
+
+          return { done: false, targetA, targetB };
+        }
+
+        if (type === "wait_until" || type === "until") {
+          const untilA = numberFrom(step.until_A ?? step.untilA ?? step.threshold_A ?? step.thresholdA, NaN);
+          const untilB = numberFrom(step.until_B ?? step.untilB ?? step.threshold_B ?? step.thresholdB, NaN);
+          const timeoutS = numberFrom(step.timeout_s ?? step.timeout ?? step.max_s, Infinity);
+          const reachedA = thresholdReached(state.latest.pull_A, untilA);
+          const reachedB = thresholdReached(state.latest.pull_B, untilB);
+          const timedOut = Number.isFinite(timeoutS) && elapsedS >= timeoutS;
+
+          if ((reachedA && reachedB) || timedOut) {
+            advancePathStep(targetA, targetB, nowS);
+            continue;
+          }
+
+          return { done: false, targetA, targetB };
+        }
+
+        if (type === "set") {
+          advancePathStep(targetA, targetB, nowS);
+          continue;
+        }
+
+        if (durationS <= 0 || elapsedS >= durationS) {
+          advancePathStep(targetA, targetB, nowS);
+          continue;
+        }
+
+        return { done: false, targetA, targetB };
+      }
+
+      return { done: false, targetA: state.pathLastTargetA, targetB: state.pathLastTargetB };
+    }
+
+    async function tickPathPlayback() {
+      if (!state.pathPlaying || state.pathPaused || state.pathSending || !state.connected) {
+        return;
+      }
+
+      const nowMs = performance.now();
+      if (nowMs - state.pathLastSendAt < FORCE_CONFIG.pathSendPeriodMs) {
+        return;
+      }
+
+      state.pathLastSendAt = nowMs;
+      state.pathSending = true;
+
+      try {
+        const nowS = nowSeconds();
+        const target = state.path.kind === "timeline"
+          ? timelineTargetAt(state.path, nowS - state.pathStartedAt)
+          : stepTargetAt(state.path, nowS);
+
+        if (target.done) {
+          await stopPathPlayback(true);
+          setStatus("Force path complete");
+          return;
+        }
+
+        state.pathLastTargetA = target.targetA;
+        state.pathLastTargetB = target.targetB;
+        await sendForceTargets(target.targetA, target.targetB, true);
+        setPathStatus(`Path A ${target.targetA.toFixed(FORCE_CONFIG.inputPrecision)} A, B ${target.targetB.toFixed(FORCE_CONFIG.inputPrecision)} A`);
+      } catch (error) {
+        state.pathPlaying = false;
+        state.pathPaused = false;
+        setPathStatus(`Path stopped: ${error.message}`);
+        updatePathControls();
+      } finally {
+        state.pathSending = false;
+      }
+    }
+
     function parseLine(line) {
       if (line.startsWith("config:")) {
         handleConfigLine(line);
@@ -742,8 +1596,10 @@
       }
 
       const fields = parseFields(line);
+      const hasCurrent = SERIES.some((series) => Number.isFinite(fields[series.key]));
+      const hasMotorState = Number.isFinite(fields.pwm_A) || Number.isFinite(fields.pwm_B);
 
-      if (!SERIES.some((series) => Number.isFinite(fields[series.key]))) {
+      if (!hasCurrent && !hasMotorState) {
         return;
       }
 
@@ -755,12 +1611,27 @@
       const last = state.samples[state.samples.length - 1] ?? {};
       const sample = {
         t: sampleTime,
-        raw_A: Number.isFinite(fields.raw_A) ? fields.raw_A : last.raw_A,
+        run_mode: Number.isFinite(fields.run_mode) ? fields.run_mode : last.run_mode,
+        enabled: Number.isFinite(fields.enabled) ? fields.enabled : last.enabled,
+        selected_A: Number.isFinite(fields.selected_A) ? fields.selected_A : last.selected_A,
+        selected_B: Number.isFinite(fields.selected_B) ? fields.selected_B : last.selected_B,
+        limit_A: Number.isFinite(fields.limit_A) ? fields.limit_A : last.limit_A,
+        limit_B: Number.isFinite(fields.limit_B) ? fields.limit_B : last.limit_B,
         target_A: Number.isFinite(fields.target_A) ? fields.target_A : last.target_A,
+        target_B: Number.isFinite(fields.target_B) ? fields.target_B : last.target_B,
+        pull_A: Number.isFinite(fields.pull_A) ? fields.pull_A : Number.isFinite(fields.filtered_A) ? fields.filtered_A : last.pull_A,
+        pull_B: Number.isFinite(fields.pull_B) ? fields.pull_B : Number.isFinite(fields.filtered_B) ? fields.filtered_B : last.pull_B,
+        pwm_A: Number.isFinite(fields.pwm_A) ? fields.pwm_A : last.pwm_A,
+        pwm_B: Number.isFinite(fields.pwm_B) ? fields.pwm_B : last.pwm_B,
+        raw_A: Number.isFinite(fields.raw_A) ? fields.raw_A : last.raw_A,
         filtered_A: Number.isFinite(fields.filtered_A) ? fields.filtered_A : last.filtered_A,
         abs_A: Number.isFinite(fields.abs_A) ? fields.abs_A : last.abs_A,
+        raw_B: Number.isFinite(fields.raw_B) ? fields.raw_B : last.raw_B,
+        filtered_B: Number.isFinite(fields.filtered_B) ? fields.filtered_B : last.filtered_B,
+        abs_B: Number.isFinite(fields.abs_B) ? fields.abs_B : last.abs_B,
       };
 
+      state.latest = sample;
       state.samples.push(sample);
       trimSamples();
 
@@ -867,7 +1738,7 @@
         await sendCommand("stop");
         await sendCommand("?");
         await delay(SERIAL_CONFIG.openRetryDelayMs);
-        await applyForceSettings();
+        await applyMotorSettings();
       } catch (error) {
         state.port = null;
         state.reader = null;
@@ -933,19 +1804,45 @@
 
     function clearSamples() {
       state.samples = [];
+      state.latest = {};
       state.rates = [];
       state.lastSampleTime = 0;
       updateReadouts();
       draw();
     }
 
+    function setBadge(element, runningClass, running, pwm) {
+      element.classList.remove("running-a", "running-b");
+
+      if (running) {
+        element.classList.add(runningClass);
+        element.textContent = pwm === 0 ? "Ready" : "Running";
+        return;
+      }
+
+      element.textContent = "Stopped";
+    }
+
+    function updateMotorBadges(latest) {
+      const enabled = latest.enabled === 1;
+      const runningA = enabled && latest.selected_A === 1;
+      const runningB = enabled && latest.selected_B === 1;
+      setBadge(elements.stateA, "running-a", runningA, latest.pwm_A ?? 0);
+      setBadge(elements.stateB, "running-b", runningB, latest.pwm_B ?? 0);
+    }
+
     function updateReadouts() {
-      const latest = state.samples[state.samples.length - 1] ?? {};
-      elements.rawValue.textContent = formatValue(latest.raw_A);
-      elements.targetValue.textContent = formatValue(latest.target_A);
-      elements.filteredValue.textContent = formatValue(latest.filtered_A);
-      elements.absValue.textContent = formatValue(latest.abs_A);
+      const latest = state.latest ?? {};
+      elements.rawAValue.textContent = formatValue(latest.raw_A);
+      elements.filteredAValue.textContent = formatValue(latest.pull_A);
+      elements.absAValue.textContent = formatValue(latest.target_A);
+      elements.pwmAValue.textContent = formatPwm(latest.pwm_A);
+      elements.rawBValue.textContent = formatValue(latest.raw_B);
+      elements.filteredBValue.textContent = formatValue(latest.pull_B);
+      elements.absBValue.textContent = formatValue(latest.target_B);
+      elements.pwmBValue.textContent = formatPwm(latest.pwm_B);
       elements.sampleCount.textContent = String(state.samples.length);
+      updateMotorBadges(latest);
 
       if (state.rates.length === 0) {
         elements.sampleRate.textContent = "-- Hz";
@@ -1008,9 +1905,9 @@
       ctx.fillStyle = "#ffffff";
       ctx.fillRect(0, 0, width, height);
 
-      ctx.strokeStyle = "#e8ebef";
+      ctx.strokeStyle = "#e6ebf0";
       ctx.lineWidth = 1;
-      ctx.fillStyle = "#68717a";
+      ctx.fillStyle = "#647386";
       ctx.font = "12px Inter, system-ui, sans-serif";
       ctx.textBaseline = "middle";
 
@@ -1035,7 +1932,7 @@
         ctx.fillText(value.toFixed(2), 10, y);
       }
 
-      ctx.strokeStyle = "#9ca3ad";
+      ctx.strokeStyle = "#9aa6b3";
       ctx.beginPath();
       ctx.moveTo(plot.left, plot.top);
       ctx.lineTo(plot.left, plot.bottom);
@@ -1061,7 +1958,7 @@
         }
 
         ctx.strokeStyle = series.color;
-        ctx.lineWidth = series.key === "filtered_A" ? 2.5 : 1.7;
+        ctx.lineWidth = series.width;
         ctx.beginPath();
 
         let started = false;
@@ -1102,7 +1999,7 @@
 
         ctx.fillStyle = series.color;
         ctx.fillRect(x, y - 5, 18, 4);
-        ctx.fillStyle = "#1b1f23";
+        ctx.fillStyle = "#17202a";
         ctx.fillText(series.label, x + 24, y);
         x += ctx.measureText(series.label).width + 58;
       }
@@ -1111,7 +2008,7 @@
     function drawEmpty(width, height) {
       ctx.fillStyle = "#ffffff";
       ctx.fillRect(0, 0, width, height);
-      ctx.fillStyle = "#68717a";
+      ctx.fillStyle = "#647386";
       ctx.font = "15px Inter, system-ui, sans-serif";
       ctx.textAlign = "center";
       ctx.textBaseline = "middle";
@@ -1148,6 +2045,7 @@
     function tick() {
       updateReadouts();
       draw();
+      tickPathPlayback();
       requestAnimationFrame(tick);
     }
 
@@ -1183,15 +2081,13 @@
       trimSamples();
     });
 
-    document.querySelectorAll("[data-toggle]").forEach((checkbox) => {
-      checkbox.addEventListener("change", () => {
-        const key = checkbox.dataset.toggle;
-        if (checkbox.checked) {
-          state.enabled.add(key);
-        } else {
-          state.enabled.delete(key);
-        }
-      });
+    elements.speedRange.addEventListener("input", () => {
+      elements.speedInput.value = elements.speedRange.value;
+    });
+
+    elements.speedInput.addEventListener("input", () => {
+      const pwm = Math.round(clampNumber(Number.parseFloat(elements.speedInput.value), 0, MOTOR_CONFIG.maxPwm));
+      elements.speedRange.value = String(pwm);
     });
 
     if (!window.isSecureContext) {
@@ -1232,18 +2128,20 @@
       }
     });
 
-    elements.startButton.addEventListener("click", async () => {
-      await applyForceSettings();
-      await sendCommand("start");
-      setStatus("Force control started");
+    elements.startButton.addEventListener("click", startMotorTest);
+    elements.stopButton.addEventListener("click", stopMotorTest);
+    elements.applyButton.addEventListener("click", applyMotorSettings);
+    elements.startForceButton.addEventListener("click", startForceControl);
+    elements.applyForceButton.addEventListener("click", applyForceSettings);
+    elements.pathFileInput.addEventListener("change", () => {
+      loadPathFile(elements.pathFileInput.files?.[0]);
     });
-
-    elements.stopButton.addEventListener("click", async () => {
-      await sendCommand("stop");
-      setStatus("Force control stopped");
+    elements.playPathButton.addEventListener("click", startPathPlayback);
+    elements.pausePathButton.addEventListener("click", togglePathPause);
+    elements.stopPathButton.addEventListener("click", () => {
+      stopPathPlayback(true).catch((error) => setPathStatus(`Path stop failed: ${error.message}`));
     });
-
-    elements.applyButton.addEventListener("click", applyForceSettings);
+    elements.samplePathButton.addEventListener("click", downloadSamplePath);
 
     initializeControls();
     tick();

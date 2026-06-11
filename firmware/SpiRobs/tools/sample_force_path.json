@@ -1,0 +1,50 @@
+{
+  "name": "two motor low force smoke test",
+  "units": "A",
+  "steps": [
+    {
+      "type": "hold",
+      "duration_s": 1.0,
+      "force_A": 0.0,
+      "force_B": 0.0
+    },
+    {
+      "type": "ramp",
+      "duration_s": 3.0,
+      "to_A": 0.55,
+      "to_B": 0.55
+    },
+    {
+      "type": "hold",
+      "duration_s": 1.5,
+      "force_A": 0.55,
+      "force_B": 0.55
+    },
+    {
+      "type": "ramp",
+      "duration_s": 2.0,
+      "to_A": 0.7,
+      "to_B": 0.7
+    },
+    {
+      "type": "wait_until",
+      "force_A": 0.75,
+      "force_B": 0.75,
+      "until_A": 0.6,
+      "until_B": 0.6,
+      "timeout_s": 4.0
+    },
+    {
+      "type": "hold",
+      "duration_s": 1.0,
+      "force_A": 0.65,
+      "force_B": 0.65
+    },
+    {
+      "type": "ramp",
+      "duration_s": 2.0,
+      "to_A": 0.0,
+      "to_B": 0.0
+    }
+  ]
+}

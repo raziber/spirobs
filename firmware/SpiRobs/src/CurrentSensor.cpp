@@ -1,12 +1,12 @@
 #include "CurrentSensor.h"
 
-#include "SpiRobsConfig.h"
-
 namespace spirobs {
+
+CurrentSensor::CurrentSensor(uint8_t sensePin) : sensePin_(sensePin) {}
 
 void CurrentSensor::begin() {
   analogReadResolution(12);
-  analogSetPinAttenuation(kCurrentSensePin, ADC_11db);
+  analogSetPinAttenuation(sensePin_, ADC_11db);
 }
 
 float CurrentSensor::calibrateZero(uint16_t samples, uint16_t sampleDelayMs) {
@@ -23,7 +23,7 @@ float CurrentSensor::calibrateZero(uint16_t samples, uint16_t sampleDelayMs) {
 }
 
 float CurrentSensor::readVoltage() {
-  int mv = analogReadMilliVolts(kCurrentSensePin);
+  int mv = analogReadMilliVolts(sensePin_);
   return mv / 1000.0f;
 }
 
