@@ -5,38 +5,38 @@
     {
       "phase": "packing",
       "type": "ramp",
-      "duration_s": 6.0,
+      "duration_s": 10.0,
       "from_A": 0.0,
       "from_B": 0.0,
-      "to_A": 2.0,
+      "to_A": 3.0,
       "to_B": 0.0
     },
     {
       "phase": "reaching",
       "type": "ramp",
-      "duration_s": 6.0,
-      "from_A": 2.0,
+      "duration_s": 10.0,
+      "from_A": 3.0,
       "from_B": 0.0,
-      "to_A": 2.0,
-      "to_B": 4.0
+      "to_A": 3.0,
+      "to_B": 6.0
     },
     {
       "phase": "wrapping",
       "type": "ramp",
-      "duration_s": 6.0,
-      "from_A": 2.0,
-      "from_B": 4.0,
+      "duration_s": 10.0,
+      "from_A": 3.0,
+      "from_B": 6.0,
       "to_A": 0.0,
-      "to_B": 4.0
+      "to_B": 6.0
     },
     {
       "phase": "grasping",
       "type": "ramp",
-      "duration_s": 6.0,
+      "duration_s": 10.0,
       "from_A": 0.0,
-      "from_B": 4.0,
+      "from_B": 6.0,
       "to_A": 0.0,
-      "to_B": 6.0
+      "to_B": 7.0
     }
   ]
 }
