@@ -1,0 +1,1017 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>SpiRobs Load Cell Plotter</title>
+  <style>
+    :root {
+      color-scheme: light;
+      --bg: #f4f6f8;
+      --panel: #ffffff;
+      --ink: #17202a;
+      --muted: #647080;
+      --line: #d9e0e7;
+      --primary: #1267a8;
+      --primary-deep: #0b4f82;
+      --green: #12805c;
+      --amber: #b55f00;
+      --touch: #c25400;
+      --red: #b3261e;
+      --raw: #8b5cf6;
+      --delta: #1267a8;
+      --filtered: #12805c;
+      --shadow: 0 12px 28px rgba(21, 30, 40, 0.08);
+    }
+
+    * {
+      box-sizing: border-box;
+    }
+
+    body {
+      margin: 0;
+      background: var(--bg);
+      color: var(--ink);
+      font-family: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      min-height: 100vh;
+    }
+
+    button,
+    input {
+      font: inherit;
+    }
+
+    .app {
+      display: grid;
+      grid-template-rows: auto minmax(0, 1fr);
+      min-height: 100vh;
+    }
+
+    .topbar {
+      background: var(--panel);
+      border-bottom: 1px solid var(--line);
+      padding: 14px 18px;
+    }
+
+    .topline {
+      align-items: center;
+      display: flex;
+      flex-wrap: wrap;
+      gap: 12px;
+      justify-content: space-between;
+    }
+
+    h1 {
+      font-size: 20px;
+      line-height: 1.2;
+      margin: 0;
+      letter-spacing: 0;
+    }
+
+    .version {
+      color: var(--muted);
+      font-size: 12px;
+      font-weight: 650;
+      margin-left: 8px;
+      white-space: nowrap;
+    }
+
+    .status {
+      align-items: center;
+      color: var(--muted);
+      display: flex;
+      font-size: 14px;
+      gap: 8px;
+      min-height: 28px;
+    }
+
+    .dot {
+      background: var(--muted);
+      border-radius: 50%;
+      display: inline-block;
+      height: 9px;
+      width: 9px;
+    }
+
+    .dot[data-state="connected"] {
+      background: var(--green);
+    }
+
+    .dot[data-state="error"] {
+      background: var(--red);
+    }
+
+    .controls {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      margin-top: 12px;
+    }
+
+    .button {
+      align-items: center;
+      background: var(--panel);
+      border: 1px solid var(--line);
+      border-radius: 6px;
+      color: var(--ink);
+      cursor: pointer;
+      display: inline-flex;
+      gap: 6px;
+      min-height: 36px;
+      padding: 7px 12px;
+    }
+
+    .button:hover:not(:disabled) {
+      border-color: #a9b7c6;
+    }
+
+    .button:disabled {
+      cursor: not-allowed;
+      opacity: 0.48;
+    }
+
+    .button.primary {
+      background: var(--primary);
+      border-color: var(--primary);
+      color: #ffffff;
+    }
+
+    .button.primary:hover:not(:disabled) {
+      background: var(--primary-deep);
+      border-color: var(--primary-deep);
+    }
+
+    .main {
+      display: grid;
+      gap: 14px;
+      grid-template-columns: minmax(0, 1fr) 292px;
+      min-height: 0;
+      padding: 14px;
+    }
+
+    .plot-panel,
+    .side-panel,
+    .metric {
+      background: var(--panel);
+      border: 1px solid var(--line);
+      border-radius: 8px;
+      box-shadow: var(--shadow);
+    }
+
+    .plot-panel {
+      display: grid;
+      grid-template-rows: auto minmax(0, 1fr);
+      min-height: 360px;
+      overflow: hidden;
+    }
+
+    .plot-head {
+      align-items: center;
+      border-bottom: 1px solid var(--line);
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px;
+      justify-content: space-between;
+      padding: 12px 14px;
+    }
+
+    .plot-title {
+      font-size: 15px;
+      font-weight: 700;
+    }
+
+    .plot-meta {
+      color: var(--muted);
+      font-size: 13px;
+    }
+
+    .canvas-wrap {
+      min-height: 0;
+      padding: 10px;
+    }
+
+    #plot {
+      display: block;
+      height: 100%;
+      min-height: 280px;
+      width: 100%;
+    }
+
+    .side {
+      display: grid;
+      gap: 12px;
+      grid-auto-rows: max-content;
+    }
+
+    .metric {
+      padding: 13px;
+    }
+
+    .metric[data-touch="active"] {
+      border-color: rgba(194, 84, 0, 0.72);
+      box-shadow: 0 0 0 2px rgba(194, 84, 0, 0.12), var(--shadow);
+    }
+
+    .metric-label {
+      color: var(--muted);
+      font-size: 12px;
+      font-weight: 700;
+      text-transform: uppercase;
+    }
+
+    .metric-value {
+      font-size: 24px;
+      font-variant-numeric: tabular-nums;
+      font-weight: 750;
+      line-height: 1.18;
+      margin-top: 6px;
+      word-break: break-word;
+    }
+
+    .metric-value.small {
+      font-size: 17px;
+      font-weight: 700;
+    }
+
+    .side-panel {
+      padding: 12px;
+    }
+
+    .side-panel h2 {
+      font-size: 14px;
+      margin: 0 0 10px;
+    }
+
+    .series-list {
+      display: grid;
+      gap: 8px;
+    }
+
+    .check {
+      align-items: center;
+      display: flex;
+      gap: 8px;
+      min-height: 28px;
+    }
+
+    .check input {
+      accent-color: var(--primary);
+      height: 16px;
+      width: 16px;
+    }
+
+    .swatch {
+      border-radius: 4px;
+      display: inline-block;
+      height: 11px;
+      width: 20px;
+    }
+
+    .kv {
+      color: var(--muted);
+      display: grid;
+      font-size: 13px;
+      gap: 7px;
+    }
+
+    .kv-row {
+      display: flex;
+      justify-content: space-between;
+      gap: 12px;
+    }
+
+    .kv-row strong {
+      color: var(--ink);
+      font-weight: 650;
+      text-align: right;
+    }
+
+    .threshold-row {
+      display: grid;
+      gap: 8px;
+      grid-template-columns: minmax(0, 1fr) auto;
+    }
+
+    .number-input {
+      border: 1px solid var(--line);
+      border-radius: 6px;
+      min-height: 36px;
+      min-width: 0;
+      padding: 7px 9px;
+      width: 100%;
+    }
+
+    @media (max-width: 860px) {
+      .main {
+        grid-template-columns: 1fr;
+      }
+
+      .side {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+      }
+
+      .side-panel {
+        grid-column: 1 / -1;
+      }
+    }
+
+    @media (max-width: 560px) {
+      .topbar {
+        padding: 12px;
+      }
+
+      .main {
+        padding: 10px;
+      }
+
+      .controls .button {
+        flex: 1 1 130px;
+        justify-content: center;
+      }
+
+      .side {
+        grid-template-columns: 1fr;
+      }
+    }
+  </style>
+</head>
+<body>
+  <div class="app">
+    <header class="topbar">
+      <div class="topline">
+        <h1>SpiRobs Load Cell Plotter <span class="version" id="versionLabel"></span></h1>
+        <div class="status" aria-live="polite">
+          <span class="dot" id="statusDot"></span>
+          <span id="statusText">Disconnected</span>
+        </div>
+      </div>
+      <div class="controls">
+        <button class="button primary" id="connectButton" type="button">Connect</button>
+        <button class="button" id="disconnectButton" type="button" disabled>Disconnect</button>
+        <button class="button" id="tareButton" type="button" disabled>Tare</button>
+        <button class="button" id="clearButton" type="button">Clear</button>
+        <button class="button" id="exportButton" type="button" disabled>Export CSV</button>
+      </div>
+    </header>
+
+    <main class="main">
+      <section class="plot-panel" aria-label="Live load-cell plot">
+        <div class="plot-head">
+          <div class="plot-title">Live readings</div>
+          <div class="plot-meta" id="plotMeta">0 samples</div>
+        </div>
+        <div class="canvas-wrap">
+          <canvas id="plot"></canvas>
+        </div>
+      </section>
+
+      <aside class="side" aria-label="Load cell readouts">
+        <article class="metric" id="touchMetric" data-touch="idle">
+          <div class="metric-label">Touch</div>
+          <div class="metric-value" id="touchValue">idle</div>
+        </article>
+        <article class="metric">
+          <div class="metric-label">Touch signal / threshold</div>
+          <div class="metric-value small" id="spikeValue">--</div>
+        </article>
+        <article class="metric">
+          <div class="metric-label">Filtered delta</div>
+          <div class="metric-value" id="filteredValue">--</div>
+        </article>
+        <article class="metric">
+          <div class="metric-label">Raw delta</div>
+          <div class="metric-value" id="deltaValue">--</div>
+        </article>
+        <article class="metric">
+          <div class="metric-label">Raw ADC</div>
+          <div class="metric-value small" id="rawValue">--</div>
+        </article>
+        <article class="metric">
+          <div class="metric-label">Zero</div>
+          <div class="metric-value small" id="zeroValue">--</div>
+        </article>
+
+        <section class="side-panel">
+          <h2>Series</h2>
+          <div class="series-list" id="seriesList"></div>
+        </section>
+
+        <section class="side-panel">
+          <h2>Detection</h2>
+          <div class="threshold-row">
+            <input class="number-input" id="touchThresholdInput" type="number" min="50" step="50" disabled>
+            <button class="button" id="applyThresholdButton" type="button" disabled>Apply</button>
+          </div>
+        </section>
+
+        <section class="side-panel">
+          <h2>Link</h2>
+          <div class="kv">
+            <div class="kv-row"><span>Firmware</span><strong id="modeValue">--</strong></div>
+            <div class="kv-row"><span>I2C</span><strong id="i2cValue">--</strong></div>
+            <div class="kv-row"><span>Pins</span><strong id="pinValue">--</strong></div>
+            <div class="kv-row"><span>Ready</span><strong id="readyValue">--</strong></div>
+            <div class="kv-row"><span>Sample dt</span><strong id="dtValue">--</strong></div>
+            <div class="kv-row"><span>Missed</span><strong id="missedValue">--</strong></div>
+            <div class="kv-row"><span>Reconnects</span><strong id="reconnectValue">--</strong></div>
+          </div>
+        </section>
+      </aside>
+    </main>
+  </div>
+
+  <script>
+    const MAX_WINDOW_MS = 30000;
+    const BAUD_RATE = 230400;
+    const APP_VERSION = "touch-v6";
+    const DRAW_INTERVAL_MS = 33;
+    const READOUT_INTERVAL_MS = 80;
+    const SERIES = [
+      { key: "load_filtered", label: "Filtered", color: "#12805c", enabled: true },
+      { key: "load_delta", label: "Delta", color: "#1267a8", enabled: true },
+      { key: "load_raw", label: "Raw ADC", color: "#8b5cf6", enabled: false },
+    ];
+
+    const elements = {
+      canvas: document.querySelector("#plot"),
+      statusDot: document.querySelector("#statusDot"),
+      statusText: document.querySelector("#statusText"),
+      connectButton: document.querySelector("#connectButton"),
+      disconnectButton: document.querySelector("#disconnectButton"),
+      tareButton: document.querySelector("#tareButton"),
+      clearButton: document.querySelector("#clearButton"),
+      exportButton: document.querySelector("#exportButton"),
+      filteredValue: document.querySelector("#filteredValue"),
+      deltaValue: document.querySelector("#deltaValue"),
+      rawValue: document.querySelector("#rawValue"),
+      zeroValue: document.querySelector("#zeroValue"),
+      touchMetric: document.querySelector("#touchMetric"),
+      touchValue: document.querySelector("#touchValue"),
+      spikeValue: document.querySelector("#spikeValue"),
+      versionLabel: document.querySelector("#versionLabel"),
+      modeValue: document.querySelector("#modeValue"),
+      i2cValue: document.querySelector("#i2cValue"),
+      pinValue: document.querySelector("#pinValue"),
+      readyValue: document.querySelector("#readyValue"),
+      dtValue: document.querySelector("#dtValue"),
+      missedValue: document.querySelector("#missedValue"),
+      reconnectValue: document.querySelector("#reconnectValue"),
+      plotMeta: document.querySelector("#plotMeta"),
+      seriesList: document.querySelector("#seriesList"),
+      touchThresholdInput: document.querySelector("#touchThresholdInput"),
+      applyThresholdButton: document.querySelector("#applyThresholdButton"),
+    };
+
+    const state = {
+      port: null,
+      readLoopRunning: false,
+      disconnecting: false,
+      reader: null,
+      readPromise: null,
+      samples: [],
+      needsDraw: true,
+      lastDrawAt: 0,
+      lastReadoutAt: 0,
+      enabledSeries: new Set(SERIES.filter((series) => series.enabled).map((series) => series.key)),
+      latest: {},
+      config: {},
+    };
+
+    const encoder = new TextEncoder();
+    const decoder = new TextDecoder();
+
+    function setStatus(text, kind = "idle") {
+      elements.statusText.textContent = text;
+      elements.statusDot.dataset.state = kind;
+    }
+
+    function formatNumber(value, digits = 1) {
+      return Number.isFinite(value) ? value.toLocaleString(undefined, { maximumFractionDigits: digits }) : "--";
+    }
+
+    function setUiConnected(connected) {
+      elements.connectButton.disabled = connected;
+      elements.disconnectButton.disabled = !connected;
+      elements.tareButton.disabled = !connected;
+      elements.touchThresholdInput.disabled = !connected;
+      elements.applyThresholdButton.disabled = !connected;
+    }
+
+    function createSeriesControls() {
+      const fragment = document.createDocumentFragment();
+      for (const series of SERIES) {
+        const label = document.createElement("label");
+        label.className = "check";
+
+        const input = document.createElement("input");
+        input.type = "checkbox";
+        input.checked = state.enabledSeries.has(series.key);
+        input.addEventListener("change", () => {
+          if (input.checked) {
+            state.enabledSeries.add(series.key);
+          } else {
+            state.enabledSeries.delete(series.key);
+          }
+          draw();
+        });
+
+        const swatch = document.createElement("span");
+        swatch.className = "swatch";
+        swatch.style.background = series.color;
+
+        const text = document.createElement("span");
+        text.textContent = series.label;
+
+        label.append(input, swatch, text);
+        fragment.append(label);
+      }
+      elements.seriesList.append(fragment);
+    }
+
+    function parseSerialLine(line) {
+      const fields = {};
+      for (const part of line.trim().split(/\s+/)) {
+        const separator = part.indexOf(":");
+        if (separator <= 0) {
+          continue;
+        }
+        const key = part.slice(0, separator);
+        const valueText = part.slice(separator + 1);
+        const value = Number(valueText);
+        fields[key] = Number.isFinite(value) ? value : valueText;
+      }
+      return fields;
+    }
+
+    function pushSample(fields) {
+      const hasLoadValue = SERIES.some((series) => Number.isFinite(fields[series.key]));
+      if (!hasLoadValue) {
+        return;
+      }
+
+      const sampleTime = Number.isFinite(fields.t_ms) ? fields.t_ms : performance.now();
+      const previous = state.samples[state.samples.length - 1];
+      if (previous && sampleTime < previous.t - 1000) {
+        state.samples = [];
+      }
+
+      state.samples.push({ t: sampleTime, ...fields });
+      while (state.samples.length > 0 && sampleTime - state.samples[0].t > MAX_WINDOW_MS) {
+        state.samples.shift();
+      }
+      elements.exportButton.disabled = state.samples.length === 0;
+      state.needsDraw = true;
+    }
+
+    function handleFields(fields) {
+      if (Number.isFinite(fields.mode_id)) {
+        state.latest.mode_id = fields.mode_id;
+      }
+      if (Number.isFinite(fields.ready)) {
+        state.latest.ready = fields.ready;
+      }
+      if (Number.isFinite(fields.i2c_addr)) {
+        state.latest.i2c_addr = fields.i2c_addr;
+      }
+      if (Number.isFinite(fields.sda_pin)) {
+        state.config.sda_pin = fields.sda_pin;
+      }
+      if (Number.isFinite(fields.scl_pin)) {
+        state.config.scl_pin = fields.scl_pin;
+      }
+      if (Number.isFinite(fields.touch_threshold)) {
+        state.config.touch_threshold = fields.touch_threshold;
+        if (document.activeElement !== elements.touchThresholdInput) {
+          elements.touchThresholdInput.value = Math.round(fields.touch_threshold);
+        }
+      }
+
+      Object.assign(state.latest, fields);
+      pushSample(fields);
+      const now = performance.now();
+      if (fields.touch_event === 1 || now - state.lastReadoutAt >= READOUT_INTERVAL_MS) {
+        state.lastReadoutAt = now;
+        updateReadouts();
+      }
+    }
+
+    function handleLine(line) {
+      if (!line.trim()) {
+        return;
+      }
+
+      const fields = parseSerialLine(line);
+      if (Object.keys(fields).length === 0) {
+        return;
+      }
+
+      handleFields(fields);
+
+      if (fields.touch_event === 1) {
+        setStatus(`Touch signal ${formatNumber(fields.touch_signal, 0)}`, "connected");
+      } else if (fields.sample_gap === 1) {
+        setStatus(`Sample gap: ${fields.reason || "waiting"}`, "connected");
+      } else if (fields.touch_threshold_status === 1) {
+        setStatus("Touch threshold updated", "connected");
+      } else if (fields.touch_threshold_status === 0) {
+        setStatus("Touch threshold rejected", "error");
+      } else if (fields.load_cell_status === 0) {
+        setStatus("Load cell not detected", "error");
+      } else if (fields.load_cell_status === 1 || fields.ready === 1) {
+        setStatus("Streaming", "connected");
+      } else if (fields.tare_status === 1) {
+        setStatus("Tare set", "connected");
+      } else if (fields.tare_status === 0) {
+        setStatus("Tare failed", "error");
+      }
+    }
+
+    function updateReadouts() {
+      const latest = state.latest;
+      const touchActive = latest.touch === 1;
+      elements.touchMetric.dataset.touch = touchActive ? "active" : "idle";
+      elements.touchValue.textContent = touchActive ? "touch" : "idle";
+      elements.spikeValue.textContent = Number.isFinite(latest.touch_signal) && Number.isFinite(latest.touch_threshold)
+        ? `${formatNumber(latest.touch_signal, 0)} / ${formatNumber(latest.touch_threshold, 0)}`
+        : "--";
+      elements.filteredValue.textContent = formatNumber(latest.load_filtered, 1);
+      elements.deltaValue.textContent = formatNumber(latest.load_delta, 0);
+      elements.rawValue.textContent = formatNumber(latest.load_raw, 0);
+      elements.zeroValue.textContent = formatNumber(latest.zero_raw, 0);
+      elements.modeValue.textContent = Number.isFinite(latest.mode_id) ? `mode ${latest.mode_id}` : "--";
+      elements.i2cValue.textContent = Number.isFinite(latest.i2c_addr) ? `0x${Math.round(latest.i2c_addr).toString(16).padStart(2, "0")}` : "--";
+      elements.pinValue.textContent = Number.isFinite(state.config.sda_pin) && Number.isFinite(state.config.scl_pin)
+        ? `SDA ${state.config.sda_pin} / SCL ${state.config.scl_pin}`
+        : "--";
+      elements.readyValue.textContent = latest.ready === 1 ? "yes" : latest.ready === 0 ? "no" : "--";
+      elements.dtValue.textContent = Number.isFinite(latest.dt_ms) ? `${formatNumber(latest.dt_ms, 0)} ms` : "--";
+      elements.missedValue.textContent = formatNumber(latest.missed_samples, 0);
+      elements.reconnectValue.textContent = formatNumber(latest.reconnect_count, 0);
+      const touchCount = Number.isFinite(latest.touch_count) ? latest.touch_count : 0;
+      const armedText = latest.touch_armed === 0 ? "cooldown" : "armed";
+      elements.plotMeta.textContent = `${state.samples.length} samples / ${touchCount} touches / ${armedText}`;
+    }
+
+    function getPlotBounds() {
+      const enabled = SERIES.filter((series) => state.enabledSeries.has(series.key));
+      let min = Infinity;
+      let max = -Infinity;
+      for (const sample of state.samples) {
+        for (const series of enabled) {
+          const value = sample[series.key];
+          if (!Number.isFinite(value)) {
+            continue;
+          }
+          min = Math.min(min, value);
+          max = Math.max(max, value);
+        }
+      }
+
+      if (!Number.isFinite(min) || !Number.isFinite(max)) {
+        min = -1;
+        max = 1;
+      }
+      if (Math.abs(max - min) < 1) {
+        const center = (min + max) / 2;
+        min = center - 1;
+        max = center + 1;
+      }
+
+      const padding = (max - min) * 0.08;
+      return { min: min - padding, max: max + padding };
+    }
+
+    function drawGrid(ctx, width, height, bounds) {
+      ctx.clearRect(0, 0, width, height);
+      ctx.fillStyle = "#ffffff";
+      ctx.fillRect(0, 0, width, height);
+
+      ctx.strokeStyle = "#e2e8ef";
+      ctx.lineWidth = 1;
+      ctx.fillStyle = "#647080";
+      ctx.font = "12px system-ui, sans-serif";
+      ctx.textBaseline = "middle";
+
+      for (let row = 0; row <= 4; row += 1) {
+        const y = (height - 28) * (row / 4) + 10;
+        ctx.beginPath();
+        ctx.moveTo(46, y);
+        ctx.lineTo(width - 10, y);
+        ctx.stroke();
+
+        const value = bounds.max - (bounds.max - bounds.min) * (row / 4);
+        ctx.fillText(formatNumber(value, 0), 8, y);
+      }
+
+      ctx.strokeStyle = "#b9c4d0";
+      ctx.beginPath();
+      ctx.moveTo(46, 10);
+      ctx.lineTo(46, height - 18);
+      ctx.lineTo(width - 10, height - 18);
+      ctx.stroke();
+    }
+
+    function drawSeries(ctx, width, height, bounds) {
+      const plotLeft = 46;
+      const plotRight = width - 10;
+      const plotTop = 10;
+      const plotBottom = height - 18;
+      const plotWidth = plotRight - plotLeft;
+      const plotHeight = plotBottom - plotTop;
+      const now = state.samples.length ? state.samples[state.samples.length - 1].t : performance.now();
+
+      for (const series of SERIES) {
+        if (!state.enabledSeries.has(series.key)) {
+          continue;
+        }
+
+        ctx.strokeStyle = series.color;
+        ctx.lineWidth = series.key === "load_filtered" ? 2.4 : 1.8;
+        ctx.beginPath();
+
+        let hasPoint = false;
+        for (const sample of state.samples) {
+          const value = sample[series.key];
+          if (!Number.isFinite(value)) {
+            continue;
+          }
+
+          const age = Math.max(0, now - sample.t);
+          const x = plotRight - (age / MAX_WINDOW_MS) * plotWidth;
+          const y = plotBottom - ((value - bounds.min) / (bounds.max - bounds.min)) * plotHeight;
+          if (!hasPoint) {
+            ctx.moveTo(x, y);
+            hasPoint = true;
+          } else {
+            ctx.lineTo(x, y);
+          }
+        }
+
+        if (hasPoint) {
+          ctx.stroke();
+        }
+      }
+    }
+
+    function drawTouchMarkers(ctx, width, height, bounds, phase) {
+      if (state.samples.length === 0) {
+        return;
+      }
+
+      const plotLeft = 46;
+      const plotRight = width - 10;
+      const plotTop = 10;
+      const plotBottom = height - 18;
+      const plotWidth = plotRight - plotLeft;
+      const plotHeight = plotBottom - plotTop;
+      const now = state.samples[state.samples.length - 1].t;
+
+      for (const sample of state.samples) {
+        if (sample.touch !== 1 && sample.touch_event !== 1) {
+          continue;
+        }
+
+        const age = Math.max(0, now - sample.t);
+        const x = plotRight - (age / MAX_WINDOW_MS) * plotWidth;
+
+        if (phase === "bands" && sample.touch === 1) {
+          ctx.fillStyle = "rgba(194, 84, 0, 0.08)";
+          ctx.fillRect(x - 2, plotTop, 4, plotHeight);
+        }
+
+        if (phase === "events" && sample.touch_event === 1) {
+          ctx.strokeStyle = "#c25400";
+          ctx.lineWidth = 1.5;
+          ctx.beginPath();
+          ctx.moveTo(x, plotTop);
+          ctx.lineTo(x, plotBottom);
+          ctx.stroke();
+
+          const markerValue = Number.isFinite(sample.load_filtered)
+            ? sample.load_filtered
+            : sample.load_delta;
+          if (Number.isFinite(markerValue)) {
+            const unclampedY = plotBottom - ((markerValue - bounds.min) / (bounds.max - bounds.min)) * plotHeight;
+            const y = Math.max(plotTop + 5, Math.min(plotBottom - 5, unclampedY));
+            ctx.fillStyle = "#ffffff";
+            ctx.strokeStyle = "#c25400";
+            ctx.lineWidth = 2;
+            ctx.beginPath();
+            ctx.arc(x, y, 5, 0, Math.PI * 2);
+            ctx.fill();
+            ctx.stroke();
+          }
+        }
+      }
+    }
+
+    function resizeCanvas() {
+      const rect = elements.canvas.getBoundingClientRect();
+      const ratio = window.devicePixelRatio || 1;
+      const width = Math.max(320, Math.floor(rect.width));
+      const height = Math.max(260, Math.floor(rect.height));
+      elements.canvas.width = Math.floor(width * ratio);
+      elements.canvas.height = Math.floor(height * ratio);
+      const ctx = elements.canvas.getContext("2d");
+      ctx.setTransform(ratio, 0, 0, ratio, 0, 0);
+      draw();
+    }
+
+    function draw() {
+      const rect = elements.canvas.getBoundingClientRect();
+      const ctx = elements.canvas.getContext("2d");
+      const width = Math.max(320, Math.floor(rect.width));
+      const height = Math.max(260, Math.floor(rect.height));
+      const bounds = getPlotBounds();
+      drawGrid(ctx, width, height, bounds);
+      drawTouchMarkers(ctx, width, height, bounds, "bands");
+      drawSeries(ctx, width, height, bounds);
+      drawTouchMarkers(ctx, width, height, bounds, "events");
+    }
+
+    async function sendCommand(command) {
+      if (!state.port?.writable) {
+        return;
+      }
+      const writer = state.port.writable.getWriter();
+      try {
+        await writer.write(encoder.encode(`${command}\n`));
+      } finally {
+        writer.releaseLock();
+      }
+    }
+
+    async function applyTouchThreshold() {
+      const threshold = Math.round(Number.parseFloat(elements.touchThresholdInput.value));
+      if (!Number.isFinite(threshold)) {
+        setStatus("Touch threshold is not a number", "error");
+        return;
+      }
+      await sendCommand(`threshold ${threshold}`);
+    }
+
+    async function readSerial() {
+      let buffer = "";
+      state.readLoopRunning = true;
+
+      try {
+        while (state.port?.readable && !state.disconnecting) {
+          const reader = state.port.readable.getReader();
+          state.reader = reader;
+          try {
+            while (!state.disconnecting) {
+              const { value, done } = await reader.read();
+              if (done) {
+                break;
+              }
+
+              buffer += decoder.decode(value, { stream: true });
+              const lines = buffer.split(/\r?\n/);
+              buffer = lines.pop() || "";
+              for (const line of lines) {
+                handleLine(line);
+              }
+              state.needsDraw = true;
+            }
+          } finally {
+            state.reader = null;
+            reader.releaseLock();
+          }
+        }
+      } catch (error) {
+        if (!state.disconnecting) {
+          setStatus(`Read failed: ${error.message}`, "error");
+        }
+      } finally {
+        state.readLoopRunning = false;
+        if (!state.disconnecting) {
+          setUiConnected(false);
+          state.port = null;
+        }
+      }
+    }
+
+    async function connectSerial() {
+      if (!("serial" in navigator)) {
+        setStatus("Web Serial unavailable", "error");
+        return;
+      }
+
+      try {
+        state.port = await navigator.serial.requestPort();
+        await state.port.open({ baudRate: BAUD_RATE });
+        state.disconnecting = false;
+        setUiConnected(true);
+        setStatus("Connected", "connected");
+        state.readPromise = readSerial();
+      } catch (error) {
+        setUiConnected(false);
+        setStatus(`Connect failed: ${error.message}`, "error");
+      }
+    }
+
+    async function disconnectSerial() {
+      state.disconnecting = true;
+      setUiConnected(false);
+      try {
+        if (state.reader) {
+          await state.reader.cancel();
+        }
+        if (state.readPromise) {
+          await state.readPromise;
+        }
+        if (state.port) {
+          await state.port.close();
+        }
+      } catch (error) {
+        setStatus(`Disconnect failed: ${error.message}`, "error");
+        return;
+      } finally {
+        state.port = null;
+        state.readPromise = null;
+        state.disconnecting = false;
+      }
+      setStatus("Disconnected");
+    }
+
+    function clearSamples() {
+      state.samples = [];
+      state.latest = {};
+      updateReadouts();
+      elements.exportButton.disabled = true;
+      state.needsDraw = true;
+      draw();
+    }
+
+    function exportCsv() {
+      const rows = [["ms", "load_raw", "zero_raw", "load_delta", "load_filtered", "load_diff", "load_spike", "load_impulse", "touch_signal", "touch_threshold", "touch_armed", "touch", "touch_event", "touch_count", "missed_samples", "reconnect_count", "ready"]];
+      const start = state.samples[0]?.t || 0;
+      for (const sample of state.samples) {
+        rows.push([
+          Math.round(sample.t - start),
+          sample.load_raw ?? "",
+          sample.zero_raw ?? "",
+          sample.load_delta ?? "",
+          sample.load_filtered ?? "",
+          sample.load_diff ?? "",
+          sample.load_spike ?? "",
+          sample.load_impulse ?? "",
+          sample.touch_signal ?? "",
+          sample.touch_threshold ?? "",
+          sample.touch_armed ?? "",
+          sample.touch ?? "",
+          sample.touch_event ?? "",
+          sample.touch_count ?? "",
+          sample.missed_samples ?? "",
+          sample.reconnect_count ?? "",
+          sample.ready ?? "",
+        ]);
+      }
+
+      const csv = rows.map((row) => row.join(",")).join("\n");
+      const blob = new Blob([csv], { type: "text/csv" });
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = "spirobs-load-cell.csv";
+      link.click();
+      URL.revokeObjectURL(url);
+    }
+
+    elements.connectButton.addEventListener("click", connectSerial);
+    elements.disconnectButton.addEventListener("click", disconnectSerial);
+    elements.tareButton.addEventListener("click", () => sendCommand("tare"));
+    elements.clearButton.addEventListener("click", clearSamples);
+    elements.exportButton.addEventListener("click", exportCsv);
+    elements.applyThresholdButton.addEventListener("click", applyTouchThreshold);
+    elements.touchThresholdInput.addEventListener("keydown", (event) => {
+      if (event.key === "Enter") {
+        applyTouchThreshold();
+      }
+    });
+    window.addEventListener("resize", resizeCanvas);
+
+    createSeriesControls();
+    elements.versionLabel.textContent = APP_VERSION;
+    updateReadouts();
+    resizeCanvas();
+
+    function animationTick(now) {
+      if (state.needsDraw && now - state.lastDrawAt >= DRAW_INTERVAL_MS) {
+        state.needsDraw = false;
+        state.lastDrawAt = now;
+        draw();
+      }
+      requestAnimationFrame(animationTick);
+    }
+    requestAnimationFrame(animationTick);
+    window.setInterval(updateReadouts, 250);
+
+    if (!window.isSecureContext) {
+      setStatus("Open from localhost", "error");
+    } else if (!("serial" in navigator)) {
+      setStatus("Web Serial unavailable", "error");
+    }
+  </script>
+</body>
+</html>

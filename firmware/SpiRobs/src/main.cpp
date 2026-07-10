@@ -6,6 +6,9 @@
 #elif defined(SPIROBS_MODE_CURRENT_PLOTTER_TEST)
 #include "modes/CurrentPlotterTestMode.h"
 #define SPIROBS_ACTIVE_MODE spirobs::current_plotter_test_mode
+#elif defined(SPIROBS_MODE_LOAD_CELL_PLOTTER)
+#include "modes/LoadCellPlotterMode.h"
+#define SPIROBS_ACTIVE_MODE spirobs::load_cell_plotter_mode
 #else
 #error "Select a firmware mode in platformio.ini build_flags"
 #endif
