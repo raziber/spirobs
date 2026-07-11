@@ -1,6 +1,6 @@
 {
   "name": "packing reaching wrapping grasping",
-  "units": "FU",
+  "units": "gf",
   "steps": [
     {
       "phase": "packing",
@@ -8,35 +8,35 @@
       "duration_s": 10.0,
       "from_A": 0.0,
       "from_B": 0.0,
-      "to_A": 3.0,
+      "to_A": 50.0,
       "to_B": 0.0
     },
     {
       "phase": "reaching",
       "type": "ramp",
       "duration_s": 10.0,
-      "from_A": 3.0,
+      "from_A": 50.0,
       "from_B": 0.0,
-      "to_A": 3.0,
-      "to_B": 6.0
+      "to_A": 50.0,
+      "to_B": 80.0
     },
     {
       "phase": "wrapping",
       "type": "ramp",
       "duration_s": 10.0,
-      "from_A": 3.0,
-      "from_B": 6.0,
+      "from_A": 50.0,
+      "from_B": 80.0,
       "to_A": 0.0,
-      "to_B": 6.0
+      "to_B": 80.0
     },
     {
       "phase": "grasping",
       "type": "ramp",
       "duration_s": 10.0,
       "from_A": 0.0,
-      "from_B": 6.0,
+      "from_B": 80.0,
       "to_A": 0.0,
-      "to_B": 7.0
+      "to_B": 100.0
     }
   ]
 }

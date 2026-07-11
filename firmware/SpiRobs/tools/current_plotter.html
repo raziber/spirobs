@@ -211,7 +211,7 @@
     }
 
     .force-controls {
-      grid-template-columns: minmax(76px, 92px) repeat(6, minmax(104px, 1fr));
+      grid-template-columns: minmax(76px, 92px) repeat(8, minmax(100px, 1fr));
     }
 
     .path-controls {
@@ -610,19 +610,27 @@
         <div class="force-controls">
           <div class="panel-title">Force</div>
           <div class="field">
-            <label for="forceAInput">Pull A</label>
+            <label for="forceAInput">Pull A (gf)</label>
             <input class="input" id="forceAInput" type="number" disabled>
           </div>
           <div class="field">
-            <label for="forceBInput">Pull B</label>
+            <label for="forceBInput">Pull B (gf)</label>
             <input class="input" id="forceBInput" type="number" disabled>
           </div>
           <div class="field">
-            <label for="forceLimitAInput">Ref A</label>
+            <label for="minimumTautForceInput">Min taut (gf)</label>
+            <input class="input" id="minimumTautForceInput" type="number" disabled>
+          </div>
+          <div class="field">
+            <label for="targetRampInput">Ramp (gf/s)</label>
+            <input class="input" id="targetRampInput" type="number" disabled>
+          </div>
+          <div class="field">
+            <label for="forceLimitAInput">Max A (gf)</label>
             <input class="input" id="forceLimitAInput" type="number" disabled>
           </div>
           <div class="field">
-            <label for="forceLimitBInput">Ref B</label>
+            <label for="forceLimitBInput">Max B (gf)</label>
             <input class="input" id="forceLimitBInput" type="number" disabled>
           </div>
           <button class="button start" id="startForceButton" type="button" disabled>Start</button>
@@ -656,20 +664,32 @@
           </div>
           <div class="metrics">
             <div class="metric">
-              <div class="metric-label"><span>Force</span><span class="unit">FU</span></div>
+              <div class="metric-label"><span>Force</span><span class="unit">gf</span></div>
               <div class="metric-value" id="filteredAValue">--</div>
             </div>
             <div class="metric">
-              <div class="metric-label"><span>Raw</span><span class="unit">FU</span></div>
-              <div class="metric-value" id="rawAValue">--</div>
+              <div class="metric-label"><span>Unfiltered</span><span class="unit">gf</span></div>
+              <div class="metric-value" id="unfilteredAValue">--</div>
             </div>
             <div class="metric">
-              <div class="metric-label"><span>Target</span><span class="unit">FU</span></div>
+              <div class="metric-label"><span>Requested</span><span class="unit">gf</span></div>
               <div class="metric-value" id="absAValue">--</div>
             </div>
             <div class="metric">
-              <div class="metric-label"><span>PWM</span><span class="unit">cmd</span></div>
+              <div class="metric-label"><span>Control target</span><span class="unit">gf</span></div>
+              <div class="metric-value" id="controlTargetAValue">--</div>
+            </div>
+            <div class="metric">
+              <div class="metric-label"><span>Control PWM</span><span class="unit">+pull / -release</span></div>
               <div class="metric-value" id="pwmAValue">0</div>
+            </div>
+            <div class="metric">
+              <div class="metric-label"><span>Integral PWM</span><span class="unit">cmd</span></div>
+              <div class="metric-value" id="integralAValue">0</div>
+            </div>
+            <div class="metric">
+              <div class="metric-label"><span>Damping PWM</span><span class="unit">cmd</span></div>
+              <div class="metric-value" id="dampingAValue">0</div>
             </div>
           </div>
         </article>
@@ -684,20 +704,32 @@
           </div>
           <div class="metrics">
             <div class="metric">
-              <div class="metric-label"><span>Force</span><span class="unit">FU</span></div>
+              <div class="metric-label"><span>Force</span><span class="unit">gf</span></div>
               <div class="metric-value" id="filteredBValue">--</div>
             </div>
             <div class="metric">
-              <div class="metric-label"><span>Raw</span><span class="unit">FU</span></div>
-              <div class="metric-value" id="rawBValue">--</div>
+              <div class="metric-label"><span>Unfiltered</span><span class="unit">gf</span></div>
+              <div class="metric-value" id="unfilteredBValue">--</div>
             </div>
             <div class="metric">
-              <div class="metric-label"><span>Target</span><span class="unit">FU</span></div>
+              <div class="metric-label"><span>Requested</span><span class="unit">gf</span></div>
               <div class="metric-value" id="absBValue">--</div>
             </div>
             <div class="metric">
-              <div class="metric-label"><span>PWM</span><span class="unit">cmd</span></div>
+              <div class="metric-label"><span>Control target</span><span class="unit">gf</span></div>
+              <div class="metric-value" id="controlTargetBValue">--</div>
+            </div>
+            <div class="metric">
+              <div class="metric-label"><span>Control PWM</span><span class="unit">+pull / -release</span></div>
               <div class="metric-value" id="pwmBValue">0</div>
+            </div>
+            <div class="metric">
+              <div class="metric-label"><span>Integral PWM</span><span class="unit">cmd</span></div>
+              <div class="metric-value" id="integralBValue">0</div>
+            </div>
+            <div class="metric">
+              <div class="metric-label"><span>Damping PWM</span><span class="unit">cmd</span></div>
+              <div class="metric-value" id="dampingBValue">0</div>
             </div>
           </div>
         </article>
@@ -713,8 +745,10 @@
             <span>Samples: <strong id="sampleCount">0</strong></span>
             <span>Rate: <strong id="sampleRate">-- Hz</strong></span>
             <span>Window: <strong id="windowLabel">30 s</strong></span>
-            <span>PWM A: <strong id="footerPwmA">0</strong></span>
-            <span>PWM B: <strong id="footerPwmB">0</strong></span>
+            <span>Force unit: <strong>gf</strong></span>
+            <span>Calibration: <strong id="calibrationStatus">--</strong></span>
+            <span>Control A: <strong id="footerPwmA">0</strong></span>
+            <span>Control B: <strong id="footerPwmB">0</strong></span>
           </div>
         </div>
       </section>
@@ -723,7 +757,7 @@
 
   <script>
     const SERIAL_CONFIG = {
-      baudRate: 115200,
+      baudRate: 230400,
       openAttempts: 5,
       openRetryDelayMs: 450,
     };
@@ -736,23 +770,27 @@
 
     const FORCE_CONFIG = {
       defaultTargetA: 0.00,
+      defaultMinimumTautForce: 20.0,
+      defaultTargetRampGfPerSecond: 25.0,
       defaultLimitA: 250.00,
       maxAllowedForceA: 1000.00,
-      forceLimitsEnabled: false,
-      targetStepA: 0.01,
+      forceLimitsEnabled: true,
+      targetStepA: 1.0,
       commandPrecision: 3,
-      inputPrecision: 2,
+      inputPrecision: 1,
       pathSendPeriodMs: 50,
+      calibrationSavedA: false,
+      calibrationSavedB: false,
     };
 
     const SAMPLE_FORCE_PATH = {
       name: "packing reaching wrapping grasping",
-      units: "FU",
+      units: "gf",
       steps: [
-        { phase: "packing", type: "ramp", duration_s: 6.0, from_A: 0.00, from_B: 0.00, to_A: 2.00, to_B: 0.00 },
-        { phase: "reaching", type: "ramp", duration_s: 6.0, from_A: 2.00, from_B: 0.00, to_A: 2.00, to_B: 4.00 },
-        { phase: "wrapping", type: "ramp", duration_s: 6.0, from_A: 2.00, from_B: 4.00, to_A: 0.00, to_B: 4.00 },
-        { phase: "grasping", type: "ramp", duration_s: 6.0, from_A: 0.00, from_B: 4.00, to_A: 0.00, to_B: 6.00 },
+        { phase: "packing", type: "ramp", duration_s: 6.0, from_A: 0.0, from_B: 0.0, to_A: 50.0, to_B: 0.0 },
+        { phase: "reaching", type: "ramp", duration_s: 6.0, from_A: 50.0, from_B: 0.0, to_A: 50.0, to_B: 80.0 },
+        { phase: "wrapping", type: "ramp", duration_s: 6.0, from_A: 50.0, from_B: 80.0, to_A: 0.0, to_B: 80.0 },
+        { phase: "grasping", type: "ramp", duration_s: 6.0, from_A: 0.0, from_B: 80.0, to_A: 0.0, to_B: 100.0 },
       ],
     };
 
@@ -785,11 +823,13 @@
 
     const SERIES = [
       { key: "pull_A", label: "A force", color: "#2465d9", width: 2.7, defaultEnabled: true },
-      { key: "target_A", label: "A target", color: "#0f2f6f", width: 1.8, defaultEnabled: true },
+      { key: "control_target_A", label: "A control target", color: "#0f2f6f", width: 1.8, defaultEnabled: true },
+      { key: "target_A", label: "A requested", color: "#7790bd", width: 1.2, defaultEnabled: false },
       { key: "pull_B", label: "B force", color: "#078579", width: 2.7, defaultEnabled: true },
-      { key: "target_B", label: "B target", color: "#07564f", width: 1.8, defaultEnabled: true },
-      { key: "raw_A", label: "A raw", color: "#7ea1e6", width: 1.4, defaultEnabled: false },
-      { key: "raw_B", label: "B raw", color: "#68bdb5", width: 1.4, defaultEnabled: false },
+      { key: "control_target_B", label: "B control target", color: "#07564f", width: 1.8, defaultEnabled: true },
+      { key: "target_B", label: "B requested", color: "#70a69f", width: 1.2, defaultEnabled: false },
+      { key: "unfiltered_A", label: "A unfiltered (gf)", color: "#7ea1e6", width: 1.4, defaultEnabled: false },
+      { key: "unfiltered_B", label: "B unfiltered (gf)", color: "#68bdb5", width: 1.4, defaultEnabled: false },
     ];
 
     const state = {
@@ -841,6 +881,8 @@
       applyForceButton: document.querySelector("#applyForceButton"),
       forceAInput: document.querySelector("#forceAInput"),
       forceBInput: document.querySelector("#forceBInput"),
+      minimumTautForceInput: document.querySelector("#minimumTautForceInput"),
+      targetRampInput: document.querySelector("#targetRampInput"),
       forceLimitAInput: document.querySelector("#forceLimitAInput"),
       forceLimitBInput: document.querySelector("#forceLimitBInput"),
       pathFileInput: document.querySelector("#pathFileInput"),
@@ -859,19 +901,26 @@
       pinsB: document.querySelector("#pinsB"),
       stateA: document.querySelector("#stateA"),
       stateB: document.querySelector("#stateB"),
-      rawAValue: document.querySelector("#rawAValue"),
+      unfilteredAValue: document.querySelector("#unfilteredAValue"),
       filteredAValue: document.querySelector("#filteredAValue"),
       absAValue: document.querySelector("#absAValue"),
+      controlTargetAValue: document.querySelector("#controlTargetAValue"),
       pwmAValue: document.querySelector("#pwmAValue"),
-      rawBValue: document.querySelector("#rawBValue"),
+      integralAValue: document.querySelector("#integralAValue"),
+      dampingAValue: document.querySelector("#dampingAValue"),
+      unfilteredBValue: document.querySelector("#unfilteredBValue"),
       filteredBValue: document.querySelector("#filteredBValue"),
       absBValue: document.querySelector("#absBValue"),
+      controlTargetBValue: document.querySelector("#controlTargetBValue"),
       pwmBValue: document.querySelector("#pwmBValue"),
+      integralBValue: document.querySelector("#integralBValue"),
+      dampingBValue: document.querySelector("#dampingBValue"),
       sampleCount: document.querySelector("#sampleCount"),
       sampleRate: document.querySelector("#sampleRate"),
       windowLabel: document.querySelector("#windowLabel"),
       footerPwmA: document.querySelector("#footerPwmA"),
       footerPwmB: document.querySelector("#footerPwmB"),
+      calibrationStatus: document.querySelector("#calibrationStatus"),
       seriesToggles: document.querySelector("#seriesToggles"),
     };
 
@@ -921,19 +970,28 @@
     function applyForceConfigToInputs(resetValues = false) {
       for (const input of [elements.forceAInput, elements.forceBInput]) {
         input.min = "0";
-        input.removeAttribute("max");
+        input.max = String(FORCE_CONFIG.maxAllowedForceA);
         input.step = String(FORCE_CONFIG.targetStepA);
       }
 
       for (const input of [elements.forceLimitAInput, elements.forceLimitBInput]) {
         input.min = "0";
-        input.removeAttribute("max");
+        input.max = String(FORCE_CONFIG.maxAllowedForceA);
         input.step = String(FORCE_CONFIG.targetStepA);
       }
+
+      elements.minimumTautForceInput.min = "0";
+      elements.minimumTautForceInput.max = String(FORCE_CONFIG.maxAllowedForceA);
+      elements.minimumTautForceInput.step = String(FORCE_CONFIG.targetStepA);
+      elements.targetRampInput.min = "1";
+      elements.targetRampInput.max = "500";
+      elements.targetRampInput.step = "1";
 
       if (resetValues) {
         elements.forceAInput.value = FORCE_CONFIG.defaultTargetA.toFixed(FORCE_CONFIG.inputPrecision);
         elements.forceBInput.value = FORCE_CONFIG.defaultTargetA.toFixed(FORCE_CONFIG.inputPrecision);
+        elements.minimumTautForceInput.value = FORCE_CONFIG.defaultMinimumTautForce.toFixed(FORCE_CONFIG.inputPrecision);
+        elements.targetRampInput.value = FORCE_CONFIG.defaultTargetRampGfPerSecond.toFixed(FORCE_CONFIG.inputPrecision);
         elements.forceLimitAInput.value = FORCE_CONFIG.defaultLimitA.toFixed(FORCE_CONFIG.inputPrecision);
         elements.forceLimitBInput.value = FORCE_CONFIG.defaultLimitA.toFixed(FORCE_CONFIG.inputPrecision);
         return;
@@ -943,10 +1001,18 @@
       const limitB = clampNonnegativeNumber(Number.parseFloat(elements.forceLimitBInput.value));
       const targetA = clampNonnegativeNumber(Number.parseFloat(elements.forceAInput.value));
       const targetB = clampNonnegativeNumber(Number.parseFloat(elements.forceBInput.value));
+      const minimumTautForce = clampNumber(
+        Number.parseFloat(elements.minimumTautForceInput.value),
+        0,
+        FORCE_CONFIG.maxAllowedForceA,
+      );
+      const targetRamp = clampNumber(Number.parseFloat(elements.targetRampInput.value), 1, 500);
       elements.forceLimitAInput.value = limitA.toFixed(FORCE_CONFIG.inputPrecision);
       elements.forceLimitBInput.value = limitB.toFixed(FORCE_CONFIG.inputPrecision);
       elements.forceAInput.value = targetA.toFixed(FORCE_CONFIG.inputPrecision);
       elements.forceBInput.value = targetB.toFixed(FORCE_CONFIG.inputPrecision);
+      elements.minimumTautForceInput.value = minimumTautForce.toFixed(FORCE_CONFIG.inputPrecision);
+      elements.targetRampInput.value = targetRamp.toFixed(FORCE_CONFIG.inputPrecision);
     }
 
     function renderSeriesToggles() {
@@ -1026,6 +1092,18 @@
       if (Number.isFinite(fields.default_target_A)) {
         FORCE_CONFIG.defaultTargetA = fields.default_target_A;
       }
+      if (Number.isFinite(fields.minimum_taut_force)) {
+        FORCE_CONFIG.defaultMinimumTautForce = fields.minimum_taut_force;
+      }
+      if (Number.isFinite(fields.target_ramp_gf_s)) {
+        FORCE_CONFIG.defaultTargetRampGfPerSecond = fields.target_ramp_gf_s;
+      }
+      if (Number.isFinite(fields.calibration_saved_A)) {
+        FORCE_CONFIG.calibrationSavedA = fields.calibration_saved_A === 1;
+      }
+      if (Number.isFinite(fields.calibration_saved_B)) {
+        FORCE_CONFIG.calibrationSavedB = fields.calibration_saved_B === 1;
+      }
       if (Number.isFinite(fields.step_A)) {
         FORCE_CONFIG.targetStepA = fields.step_A;
       }
@@ -1061,7 +1139,11 @@
       applyMotorConfigToInputs(false);
       applyForceConfigToInputs(false);
       updatePinLabels();
-      setStatus(`Firmware config loaded: max PWM ${MOTOR_CONFIG.maxPwm}, force target cap ${FORCE_CONFIG.forceLimitsEnabled ? FORCE_CONFIG.maxAllowedForceA.toFixed(FORCE_CONFIG.inputPrecision) : "off"} FU`);
+      const calibrationReady = FORCE_CONFIG.calibrationSavedA && FORCE_CONFIG.calibrationSavedB;
+      elements.calibrationStatus.textContent = calibrationReady ? "saved A/B" : "recalibration required";
+      setStatus(calibrationReady
+        ? `Firmware config loaded: force unit gf, minimum taut force ${FORCE_CONFIG.defaultMinimumTautForce.toFixed(FORCE_CONFIG.inputPrecision)} gf`
+        : "Signed gf recalibration required before force control");
     }
 
     function setControlInputsEnabled(enabled) {
@@ -1072,6 +1154,8 @@
       elements.applyForceButton.disabled = !enabled;
       elements.forceAInput.disabled = !enabled;
       elements.forceBInput.disabled = !enabled;
+      elements.minimumTautForceInput.disabled = !enabled;
+      elements.targetRampInput.disabled = !enabled;
       elements.forceLimitAInput.disabled = !enabled;
       elements.forceLimitBInput.disabled = !enabled;
       elements.pathFileInput.disabled = !enabled;
@@ -1173,17 +1257,25 @@
     }
 
     function currentForceSettings() {
-      const limitA = clampNonnegativeNumber(Number.parseFloat(elements.forceLimitAInput.value));
-      const limitB = clampNonnegativeNumber(Number.parseFloat(elements.forceLimitBInput.value));
-      const targetA = clampNonnegativeNumber(Number.parseFloat(elements.forceAInput.value));
-      const targetB = clampNonnegativeNumber(Number.parseFloat(elements.forceBInput.value));
+      const limitA = clampNumber(Number.parseFloat(elements.forceLimitAInput.value), 0, FORCE_CONFIG.maxAllowedForceA);
+      const limitB = clampNumber(Number.parseFloat(elements.forceLimitBInput.value), 0, FORCE_CONFIG.maxAllowedForceA);
+      const targetA = clampNumber(Number.parseFloat(elements.forceAInput.value), 0, limitA);
+      const targetB = clampNumber(Number.parseFloat(elements.forceBInput.value), 0, limitB);
+      const minimumTautForce = clampNumber(
+        Number.parseFloat(elements.minimumTautForceInput.value),
+        0,
+        Math.min(limitA, limitB),
+      );
+      const targetRamp = clampNumber(Number.parseFloat(elements.targetRampInput.value), 1, 500);
 
       elements.forceLimitAInput.value = limitA.toFixed(FORCE_CONFIG.inputPrecision);
       elements.forceLimitBInput.value = limitB.toFixed(FORCE_CONFIG.inputPrecision);
       elements.forceAInput.value = targetA.toFixed(FORCE_CONFIG.inputPrecision);
       elements.forceBInput.value = targetB.toFixed(FORCE_CONFIG.inputPrecision);
+      elements.minimumTautForceInput.value = minimumTautForce.toFixed(FORCE_CONFIG.inputPrecision);
+      elements.targetRampInput.value = targetRamp.toFixed(FORCE_CONFIG.inputPrecision);
 
-      return { targetA, targetB, limitA, limitB };
+      return { targetA, targetB, minimumTautForce, targetRamp, limitA, limitB };
     }
 
     async function sendForceTargets(targetA, targetB, updateInputs = true) {
@@ -1202,8 +1294,10 @@
 
       await sendCommand("mode force");
       await sendCommand(`limit ${settings.limitA.toFixed(FORCE_CONFIG.commandPrecision)} ${settings.limitB.toFixed(FORCE_CONFIG.commandPrecision)}`);
+      await sendCommand(`taut ${settings.minimumTautForce.toFixed(FORCE_CONFIG.commandPrecision)}`);
+      await sendCommand(`ramp ${settings.targetRamp.toFixed(FORCE_CONFIG.commandPrecision)}`);
       await sendForceTargets(settings.targetA, settings.targetB, false);
-      setStatus(`Force settings sent: A ${settings.targetA.toFixed(FORCE_CONFIG.inputPrecision)} FU, B ${settings.targetB.toFixed(FORCE_CONFIG.inputPrecision)} FU`);
+      setStatus(`Force settings sent: A ${settings.targetA.toFixed(FORCE_CONFIG.inputPrecision)} gf, B ${settings.targetB.toFixed(FORCE_CONFIG.inputPrecision)} gf, ramp ${settings.targetRamp.toFixed(FORCE_CONFIG.inputPrecision)} gf/s`);
     }
 
     async function startForceControl() {
@@ -1471,6 +1565,8 @@
 
       await sendCommand("mode force");
       await sendCommand(`limit ${settings.limitA.toFixed(FORCE_CONFIG.commandPrecision)} ${settings.limitB.toFixed(FORCE_CONFIG.commandPrecision)}`);
+      await sendCommand(`taut ${settings.minimumTautForce.toFixed(FORCE_CONFIG.commandPrecision)}`);
+      await sendCommand(`ramp ${settings.targetRamp.toFixed(FORCE_CONFIG.commandPrecision)}`);
       await sendCommand("start");
       updatePathControls();
       setPathStatus(`${describePath(state.path, state.pathFileName)} playing`);
@@ -1609,7 +1705,7 @@
         state.pathLastTargetA = target.targetA;
         state.pathLastTargetB = target.targetB;
         await sendForceTargets(target.targetA, target.targetB, true);
-        setPathStatus(`Path A ${target.targetA.toFixed(FORCE_CONFIG.inputPrecision)} FU, B ${target.targetB.toFixed(FORCE_CONFIG.inputPrecision)} FU`);
+        setPathStatus(`Path A ${target.targetA.toFixed(FORCE_CONFIG.inputPrecision)} gf, B ${target.targetB.toFixed(FORCE_CONFIG.inputPrecision)} gf`);
       } catch (error) {
         state.pathPlaying = false;
         state.pathPaused = false;
@@ -1650,14 +1746,29 @@
         limit_B: Number.isFinite(fields.limit_B) ? fields.limit_B : last.limit_B,
         target_A: Number.isFinite(fields.target_A) ? fields.target_A : last.target_A,
         target_B: Number.isFinite(fields.target_B) ? fields.target_B : last.target_B,
+        control_target_A: Number.isFinite(fields.control_target_A) ? fields.control_target_A : last.control_target_A,
+        control_target_B: Number.isFinite(fields.control_target_B) ? fields.control_target_B : last.control_target_B,
+        desired_target_A: Number.isFinite(fields.desired_target_A) ? fields.desired_target_A : last.desired_target_A,
+        desired_target_B: Number.isFinite(fields.desired_target_B) ? fields.desired_target_B : last.desired_target_B,
+        minimum_taut_force: Number.isFinite(fields.minimum_taut_force) ? fields.minimum_taut_force : last.minimum_taut_force,
         pull_A: Number.isFinite(fields.pull_A) ? fields.pull_A : Number.isFinite(fields.filtered_A) ? fields.filtered_A : last.pull_A,
         pull_B: Number.isFinite(fields.pull_B) ? fields.pull_B : Number.isFinite(fields.filtered_B) ? fields.filtered_B : last.pull_B,
+        force_sum: Number.isFinite(fields.force_sum) ? fields.force_sum : last.force_sum,
+        force_diff_B_minus_A: Number.isFinite(fields.force_diff_B_minus_A) ? fields.force_diff_B_minus_A : last.force_diff_B_minus_A,
         pwm_A: Number.isFinite(fields.pwm_A) ? fields.pwm_A : last.pwm_A,
         pwm_B: Number.isFinite(fields.pwm_B) ? fields.pwm_B : last.pwm_B,
-        raw_A: Number.isFinite(fields.raw_A) ? fields.raw_A : last.raw_A,
+        control_pwm_A: Number.isFinite(fields.control_pwm_A) ? fields.control_pwm_A : last.control_pwm_A,
+        control_pwm_B: Number.isFinite(fields.control_pwm_B) ? fields.control_pwm_B : last.control_pwm_B,
+        integral_pwm_A: Number.isFinite(fields.integral_pwm_A) ? fields.integral_pwm_A : last.integral_pwm_A,
+        integral_pwm_B: Number.isFinite(fields.integral_pwm_B) ? fields.integral_pwm_B : last.integral_pwm_B,
+        damping_pwm_A: Number.isFinite(fields.damping_pwm_A) ? fields.damping_pwm_A : last.damping_pwm_A,
+        damping_pwm_B: Number.isFinite(fields.damping_pwm_B) ? fields.damping_pwm_B : last.damping_pwm_B,
+        limit_release_A: Number.isFinite(fields.limit_release_A) ? fields.limit_release_A : last.limit_release_A,
+        limit_release_B: Number.isFinite(fields.limit_release_B) ? fields.limit_release_B : last.limit_release_B,
+        unfiltered_A: Number.isFinite(fields.unfiltered_A) ? fields.unfiltered_A : last.unfiltered_A,
         filtered_A: Number.isFinite(fields.filtered_A) ? fields.filtered_A : last.filtered_A,
         abs_A: Number.isFinite(fields.abs_A) ? fields.abs_A : last.abs_A,
-        raw_B: Number.isFinite(fields.raw_B) ? fields.raw_B : last.raw_B,
+        unfiltered_B: Number.isFinite(fields.unfiltered_B) ? fields.unfiltered_B : last.unfiltered_B,
         filtered_B: Number.isFinite(fields.filtered_B) ? fields.filtered_B : last.filtered_B,
         abs_B: Number.isFinite(fields.abs_B) ? fields.abs_B : last.abs_B,
       };
@@ -1912,20 +2023,28 @@
       const runningB = enabled && latest.selected_B === 1;
       setBadge(elements.stateA, "running-a", runningA, latest.pwm_A ?? 0);
       setBadge(elements.stateB, "running-b", runningB, latest.pwm_B ?? 0);
+      if (latest.limit_release_A === 1) elements.stateA.textContent = "LIMIT RELEASE";
+      if (latest.limit_release_B === 1) elements.stateB.textContent = "LIMIT RELEASE";
     }
 
     function updateReadouts() {
       const latest = state.latest ?? {};
-      elements.rawAValue.textContent = formatValue(latest.raw_A);
+      elements.unfilteredAValue.textContent = formatValue(latest.unfiltered_A);
       elements.filteredAValue.textContent = formatValue(latest.pull_A);
       elements.absAValue.textContent = formatValue(latest.target_A);
-      elements.pwmAValue.textContent = formatPwm(latest.pwm_A);
-      elements.footerPwmA.textContent = formatPwm(latest.pwm_A);
-      elements.rawBValue.textContent = formatValue(latest.raw_B);
+      elements.controlTargetAValue.textContent = formatValue(latest.control_target_A);
+      elements.pwmAValue.textContent = formatPwm(latest.control_pwm_A);
+      elements.integralAValue.textContent = formatValue(latest.integral_pwm_A);
+      elements.dampingAValue.textContent = formatValue(latest.damping_pwm_A);
+      elements.footerPwmA.textContent = formatPwm(latest.control_pwm_A);
+      elements.unfilteredBValue.textContent = formatValue(latest.unfiltered_B);
       elements.filteredBValue.textContent = formatValue(latest.pull_B);
       elements.absBValue.textContent = formatValue(latest.target_B);
-      elements.pwmBValue.textContent = formatPwm(latest.pwm_B);
-      elements.footerPwmB.textContent = formatPwm(latest.pwm_B);
+      elements.controlTargetBValue.textContent = formatValue(latest.control_target_B);
+      elements.pwmBValue.textContent = formatPwm(latest.control_pwm_B);
+      elements.integralBValue.textContent = formatValue(latest.integral_pwm_B);
+      elements.dampingBValue.textContent = formatValue(latest.damping_pwm_B);
+      elements.footerPwmB.textContent = formatPwm(latest.control_pwm_B);
       elements.sampleCount.textContent = String(state.samples.length);
       updateMotorBadges(latest);
 
@@ -2005,6 +2124,9 @@
         ctx.moveTo(x, plot.top);
         ctx.lineTo(x, plot.bottom);
         ctx.stroke();
+        const secondsAgo = state.windowSeconds * (1 - i / xSteps);
+        ctx.textAlign = "center";
+        ctx.fillText(`${secondsAgo === 0 ? "0" : `-${secondsAgo.toFixed(0)}`} s`, x, plot.bottom + 17);
       }
 
       for (let i = 0; i <= ySteps; i++) {
@@ -2014,8 +2136,19 @@
         ctx.moveTo(plot.left, y);
         ctx.lineTo(plot.right, y);
         ctx.stroke();
-        ctx.fillText(value.toFixed(2), 10, y);
+        ctx.textAlign = "right";
+        ctx.fillText(value.toFixed(1), plot.left - 9, y);
       }
+
+      ctx.save();
+      ctx.translate(16, plot.top + plot.height / 2);
+      ctx.rotate(-Math.PI / 2);
+      ctx.textAlign = "center";
+      ctx.fillText("Force (gf)", 0, 0);
+      ctx.restore();
+      ctx.textAlign = "center";
+      ctx.fillText("Time (s)", plot.left + plot.width / 2, height - 10);
+      ctx.textAlign = "left";
 
       ctx.strokeStyle = "#9aa6b3";
       ctx.beginPath();
@@ -2112,10 +2245,10 @@
 
       const bounds = getYBounds(samples);
       const plot = {
-        left: 58,
+        left: 78,
         right: width - 18,
         top: 34,
-        bottom: height - 34,
+        bottom: height - 50,
         min: bounds.min,
         max: bounds.max,
       };

@@ -4,7 +4,7 @@
 
 SpiRobs is a flexible robotic arm controlled by two opposing cords. Each cord is pulled by one motor and routed over an idler mounted to a load cell. The measured tension is the feedback force for that motor/cord pair (`F1`, `F2`). Arm control is force-based, using closed-loop motor control to track force targets.
 
-Calibrate both load cells and establish safe touch and hard-hit thresholds before force-controlled operation.
+Calibrate both load cells in gram-force (`gf`) and establish safe touch and hard-hit thresholds before force-controlled operation. Calibration stores a signed counts-per-gf scale and zero for each cell in NVS; motor force control must refuse to start if either saved calibration is missing.
 
 ## Grasp sequence
 
@@ -19,6 +19,7 @@ Transitions depend on calibrated force feedback, not elapsed time alone.
 
 - ESP32 Arduino project built with PlatformIO. Use `C:\Users\razib\.platformio\penv\Scripts\platformio.exe` and build the exact changed environment.
 - Main environments: `load_cell_plotter` (motors disabled), `current_plotter_test` (motors enabled, load-cell feedback), and `constant_force`; append `_ota` for OTA variants.
+- Default to Wi-Fi/OTA uploads with the matching `_ota` environment and reserved IP `192.168.1.131`. Use USB/esptool only for first-time Wi-Fi setup or recovery when OTA is unavailable.
 - Use `load_cell_plotter` for sensor, calibration, touch, telemetry, network, and plotter work that must not move motors.
 - Preserve USB/esptool recovery, the motor heartbeat timeout, and the OTA pre-upload `stop` command.
 - Motor-control WebSocket traffic is unauthenticated; use only a trusted private LAN and avoid competing command clients.
@@ -29,5 +30,6 @@ Transitions depend on calibrated force feedback, not elapsed time alone.
 - Prefer reserved IP `192.168.1.131` for OTA; `spirobs.local` works for dashboard traffic but not reliably for PlatformIO OTA on Windows.
 - Wi-Fi secrets belong only in ignored `include/WifiSecrets.h`; use `include/WifiSecrets.example.h` as the schema. Never print or commit credentials.
 - No-motor dashboard: `tools/load_cell_plotter.html`, served by `tools/serve_load_cell_plotter.ps1` (USB: 230400 baud).
-- Motor dashboard: `tools/current_plotter.html`, served by `tools/serve_current_plotter.ps1` (USB: 115200 baud).
+- Motor dashboard: `tools/current_plotter.html`, served by `tools/serve_current_plotter.ps1` (USB: 230400 baud).
 - Both servers default to port 8765; pass `-Port` when running both. See `WIFI_OTA.md` for operator steps.
+- Whenever asking the user to run, upload, serve, monitor, or open something, provide the exact copy-paste PowerShell command and the exact URL or file path to open; do not give only a generic instruction.

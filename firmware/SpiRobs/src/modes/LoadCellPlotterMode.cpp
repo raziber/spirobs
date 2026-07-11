@@ -533,6 +533,21 @@ void printConfig() {
   Serial.print(F("\tadc_bits:24"));
   Serial.print(F("\ttouch_threshold:"));
   Serial.print(touchThresholdCounts);
+  Serial.print(F("\ttouch_threshold_gf:"));
+  Serial.print(touchThresholdCounts / fabsf(loadCellScaleA()), 2);
+  Serial.print(F("\tforce_unit_gf:1"));
+  Serial.print(F("\tcalibration_saved_A:"));
+  Serial.print(loadCellCalibrationIsSaved('A') ? 1 : 0);
+  Serial.print(F("\tcalibration_saved_B:"));
+  Serial.print(loadCellCalibrationIsSaved('B') ? 1 : 0);
+  Serial.print(F("\tscale_saved_A:"));
+  Serial.print(loadCellScaleIsSaved('A') ? 1 : 0);
+  Serial.print(F("\tscale_saved_B:"));
+  Serial.print(loadCellScaleIsSaved('B') ? 1 : 0);
+  Serial.print(F("\tzero_saved_A:"));
+  Serial.print(loadCellZeroIsSaved('A') ? 1 : 0);
+  Serial.print(F("\tzero_saved_B:"));
+  Serial.print(loadCellZeroIsSaved('B') ? 1 : 0);
   Serial.print(F("\ttouch_hold_ms:"));
   Serial.print(kTouchHoldMs);
   Serial.print(F("\ttouch_cooldown_ms:"));
@@ -562,9 +577,9 @@ void printHelp() {
   Serial.println(kLoadCellBSclPin);
   Serial.println(F("Commands:"));
   Serial.println(F("  tare  set both current load-cell readings as zero"));
-  Serial.println(F("  calibrate A 10  calibrate A while a known force of 10 is applied"));
-  Serial.println(F("  calibrate B 10  calibrate B independently"));
-  Serial.println(F("  threshold 2000  set touch spike threshold in ADC counts"));
+  Serial.println(F("  calibrate A 100  calibrate A with a known 100 gf force"));
+  Serial.println(F("  calibrate B 100  calibrate B independently in gf"));
+  Serial.println(F("  threshold 50  set the touch spike threshold to 50 gf"));
   Serial.println(F("  scan  print detected I2C addresses on both buses"));
   Serial.println(F("  ?     print config and help"));
 }
@@ -689,11 +704,15 @@ void printTelemetryLine(int32_t rawReading, uint32_t nowMs, const LoadCellSample
   Serial.print(filteredDelta, 1);
   Serial.print(F("\tforce_A:"));
   Serial.print(filteredDelta / loadCellScaleA(), 4);
+  Serial.print(F("\tunfiltered_force_A:"));
+  Serial.print(static_cast<float>(delta) / loadCellScaleA(), 4);
   Serial.print(F("\tzero_A:"));
   Serial.print(zeroOffset);
   printSampleFields('B', sampleB);
   Serial.print(F("\tforce_B:"));
   Serial.print(sampleB.filteredCounts / loadCellScaleB(), 4);
+  Serial.print(F("\tunfiltered_force_B:"));
+  Serial.print(static_cast<float>(sampleB.deltaCounts) / loadCellScaleB(), 4);
   Serial.print(F("\tcounts_per_force_A:"));
   Serial.print(loadCellScaleA(), 3);
   Serial.print(F("\tcounts_per_force_B:"));
@@ -702,6 +721,10 @@ void printTelemetryLine(int32_t rawReading, uint32_t nowMs, const LoadCellSample
   Serial.print(touchSignalCounts);
   Serial.print(F("\ttouch_threshold:"));
   Serial.print(dynamicThreshold);
+  Serial.print(F("\ttouch_signal_gf:"));
+  Serial.print(static_cast<float>(touchSignalCounts) / fabsf(loadCellScaleA()), 2);
+  Serial.print(F("\ttouch_threshold_gf:"));
+  Serial.print(static_cast<float>(dynamicThreshold) / fabsf(loadCellScaleA()), 2);
   Serial.print(F("\ttouch_armed:"));
   Serial.print(touchArmed ? 1 : 0);
   Serial.print(F("\ttouch:"));
@@ -787,7 +810,11 @@ void tareLoadCell() {
   Serial.print(F("\tzero_saved_A:"));
   Serial.print(savedA ? 1 : 0);
   Serial.print(F("\tzero_saved_B:"));
-  Serial.println(savedB ? 1 : 0);
+  Serial.print(savedB ? 1 : 0);
+  Serial.print(F("\tcalibration_saved_A:"));
+  Serial.print(loadCellCalibrationIsSaved('A') ? 1 : 0);
+  Serial.print(F("\tcalibration_saved_B:"));
+  Serial.println(loadCellCalibrationIsSaved('B') ? 1 : 0);
 }
 
 void calibrateLoadCell(char sensorId, float referenceForce) {
@@ -819,16 +846,16 @@ void calibrateLoadCell(char sensorId, float referenceForce) {
     return;
   }
 
-  const float spanCounts = fabsf(static_cast<float>(average) - static_cast<float>(zero));
-  if (spanCounts < kMinimumCalibrationSpanCounts) {
+  const float signedSpanCounts = static_cast<float>(average) - static_cast<float>(zero);
+  if (fabsf(signedSpanCounts) < kMinimumCalibrationSpanCounts) {
     Serial.print(F("calibration_status:0\tsensor:"));
     Serial.print(sensorId);
     Serial.print(F("\treason:span_too_small\tspan_counts:"));
-    Serial.println(spanCounts, 1);
+    Serial.println(signedSpanCounts, 1);
     return;
   }
 
-  const float scale = spanCounts / referenceForce;
+  const float scale = signedSpanCounts / referenceForce;
   if (!saveLoadCellScale(sensorId, scale)) {
     Serial.print(F("calibration_status:0\tsensor:"));
     Serial.print(sensorId);
@@ -838,14 +865,18 @@ void calibrateLoadCell(char sensorId, float referenceForce) {
 
   Serial.print(F("calibration_status:1\tsensor:"));
   Serial.print(sensorId);
-  Serial.print(F("\treference_force:"));
+  Serial.print(F("\treference_force_gf:"));
   Serial.print(referenceForce, 4);
   Serial.print(F("\tspan_counts:"));
-  Serial.print(spanCounts, 1);
+  Serial.print(signedSpanCounts, 1);
   Serial.print(F("\tcounts_per_force_A:"));
   Serial.print(loadCellScaleA(), 3);
   Serial.print(F("\tcounts_per_force_B:"));
-  Serial.println(loadCellScaleB(), 3);
+  Serial.print(loadCellScaleB(), 3);
+  Serial.print(F("\tcalibration_saved_A:"));
+  Serial.print(loadCellCalibrationIsSaved('A') ? 1 : 0);
+  Serial.print(F("\tcalibration_saved_B:"));
+  Serial.println(loadCellCalibrationIsSaved('B') ? 1 : 0);
 }
 
 bool processCalibrationCommand(char* command) {
@@ -897,16 +928,19 @@ bool processThresholdCommand(char* command) {
   }
 
   char* end = nullptr;
-  const long requestedThreshold = strtol(valueText, &end, 10);
+  const float requestedThresholdGf = strtof(valueText, &end);
   if (end == valueText) {
     Serial.println(F("touch_threshold_status:0"));
     return true;
   }
 
-  touchThresholdCounts = clampTouchThreshold(requestedThreshold);
+  const long requestedThresholdCounts = lroundf(requestedThresholdGf * fabsf(loadCellScaleA()));
+  touchThresholdCounts = clampTouchThreshold(requestedThresholdCounts);
   resetTouchDetector(false);
   Serial.print(F("touch_threshold_status:1\ttouch_threshold:"));
-  Serial.println(touchThresholdCounts);
+  Serial.print(touchThresholdCounts);
+  Serial.print(F("\ttouch_threshold_gf:"));
+  Serial.println(touchThresholdCounts / fabsf(loadCellScaleA()), 2);
   return true;
 }
 

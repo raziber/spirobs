@@ -23,10 +23,10 @@ constexpr uint8_t kLoadCellBSclPin = 18;
 constexpr uint32_t kLoadCellI2cClockHz = 100000;
 constexpr uint8_t kLoadCellI2cAddress = 0x2A;
 
-// Measured calibration fallbacks. NVS values saved from the calibration
-// dashboard take precedence when present and valid.
-constexpr float kLoadCellCountsPerForceUnitA = 19.272f;
-constexpr float kLoadCellCountsPerForceUnitB = 19.151f;
+// Measured calibration fallbacks in ADC counts per gram-force (counts/gf).
+// NVS values saved from the calibration dashboard take precedence.
+constexpr float kLoadCellCountsPerGramForceA = 19.272f;
+constexpr float kLoadCellCountsPerGramForceB = 19.151f;
 constexpr int32_t kLoadCellZeroCountsA = 613371;
 constexpr int32_t kLoadCellZeroCountsB = 2805;
 

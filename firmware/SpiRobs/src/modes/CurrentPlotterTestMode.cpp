@@ -16,36 +16,49 @@
 namespace spirobs::current_plotter_test_mode {
 namespace {
 
-constexpr uint32_t kSerialBaud = 115200;
+constexpr uint32_t kSerialBaud = 230400;
 constexpr uint32_t kStartupDelayMs = 1000;
 constexpr uint32_t kPreCalibrationDelayMs = 500;
 constexpr uint32_t kControlPeriodMs = 5;
-constexpr uint32_t kTelemetryPeriodMs = 20;
+constexpr uint32_t kTelemetryPeriodMs = 50;
 constexpr uint32_t kLoadCellReconnectIntervalMs = 1000;
 constexpr uint32_t kHeartbeatTimeoutMs = 700;
+constexpr uint32_t kForceSampleTimeoutMs = 100;
 constexpr float kMillisPerSecond = 1000.0f;
 
 constexpr int kDefaultTestPwm = 25;
 constexpr int kMaxTestPwm = 80;
 constexpr int kMaxControlPwm = 127;
+constexpr int kMaxForcePullPwm = 30;
+constexpr int kMaxForceReleasePwm = 20;
+constexpr int kMaxDampingPwm = 15;
 constexpr int kStoppedPwm = 0;
-constexpr int kMaxPwmStepPerControl = 4;
+constexpr int kMaxPwmStepPerControl = 1;
+constexpr float kMaxFreshSampleDtS = 0.100f;
 
 constexpr int kMotorAPullOutputSign = -1;
 constexpr int kMotorBPullOutputSign = 1;
 constexpr float kLoadCellAPullSenseSign = 1.0f;
 constexpr float kLoadCellBPullSenseSign = 1.0f;
 
-constexpr float kZeroForceA = 0.0f;
-constexpr float kDefaultForceTargetA = kZeroForceA;
-constexpr float kDefaultForceLimitA = 250.0f;
-constexpr float kMaxAllowedForceA = 1000.0f;
-constexpr float kMinimumActiveForceA = 0.0f;
-constexpr float kZeroForceReleaseDeadbandA = 0.03f;
-constexpr float kKpPwmPerA = 24.0f;
-constexpr float kKiPwmPerAS = 60.0f;
-constexpr float kPositiveErrorA = 0.0f;
-constexpr float kNegativeErrorA = 0.0f;
+constexpr float kZeroForce = 0.0f;
+constexpr float kDefaultRequestedForce = kZeroForce;
+constexpr float kDefaultForceLimit = 250.0f;
+constexpr float kMaxAllowedForce = 1000.0f;
+constexpr float kDefaultMinimumTautForce = 20.0f;
+constexpr float kDefaultTargetRampGfPerSecond = 25.0f;
+constexpr float kMinimumTargetRampGfPerSecond = 1.0f;
+constexpr float kMaximumTargetRampGfPerSecond = 500.0f;
+constexpr float kForceTargetStep = 1.0f;
+constexpr float kForceErrorDeadbandGf = 1.0f;
+constexpr float kForceLimitReleaseHysteresisGf = 5.0f;
+constexpr float kKpPwmPerGf = 0.30f;
+// Integral supplies the nonzero holding PWM that P-only control cannot provide
+// through motor dead zone and cord friction. Keep it deliberately slow while
+// the coupled mechanism is being tuned.
+constexpr float kKiPwmPerGfSecond = 0.10f;
+constexpr float kKdPwmPerGfPerSecond = 0.06f;
+constexpr float kForceRateFilterAlpha = 0.15f;
 
 constexpr uint8_t kCommandBufferSize = 64;
 constexpr uint8_t kConfigPrecision = 3;
@@ -63,10 +76,20 @@ enum class RunMode {
 };
 
 struct ForceController {
-  float targetPullA = kDefaultForceTargetA;
-  float limitA = kDefaultForceLimitA;
+  float requestedForce = kDefaultRequestedForce;
+  float limitForce = kDefaultForceLimit;
+  float rampedTargetForce = kDefaultRequestedForce;
   float integralPwm = 0.0f;
+  float filteredForceRateGfPerSecond = 0.0f;
+  float dampingPwm = 0.0f;
+  float previousMeasuredForce = 0.0f;
+  float lastErrorForce = 0.0f;
+  float lastDtS = 0.0f;
   int commandPullPwm = kStoppedPwm;
+  uint32_t lastFreshUpdateMs = 0;
+  bool targetInitialized = false;
+  bool measurementInitialized = false;
+  bool limitReleaseActive = false;
 };
 
 MotorDriver motorA(kMotorAPwmPin, kMotorADirPin, kMotorAPwmChannel);
@@ -79,6 +102,8 @@ MotorSelection selection = MotorSelection::kMotorA;
 RunMode runMode = RunMode::kManualPwm;
 ForceController forceA;
 ForceController forceB;
+float minimumTautForce = kDefaultMinimumTautForce;
+float targetRampGfPerSecond = kDefaultTargetRampGfPerSecond;
 LoadCellSample latestSampleA;
 LoadCellSample latestSampleB;
 
@@ -129,37 +154,53 @@ float absFloat(float value) {
   return value < 0.0f ? -value : value;
 }
 
-float loadCellCountsToForceUnits(float counts, float countsPerForceUnit) {
-  return counts / countsPerForceUnit;
+float loadCellCountsToGramForce(float counts, float countsPerGramForce) {
+  return counts / countsPerGramForce;
 }
 
 float pullForceA(const LoadCellSample& sample) {
   return sample.valid
-             ? kLoadCellAPullSenseSign * loadCellCountsToForceUnits(sample.filteredCounts, loadCellScaleA())
+             ? kLoadCellAPullSenseSign * loadCellCountsToGramForce(sample.filteredCounts, loadCellScaleA())
              : 0.0f;
 }
 
 float pullForceB(const LoadCellSample& sample) {
   return sample.valid
-             ? kLoadCellBPullSenseSign * loadCellCountsToForceUnits(sample.filteredCounts, loadCellScaleB())
+             ? kLoadCellBPullSenseSign * loadCellCountsToGramForce(sample.filteredCounts, loadCellScaleB())
              : 0.0f;
 }
 
-float rawForceA(const LoadCellSample& sample) {
+float unfilteredForceA(const LoadCellSample& sample) {
   return sample.valid
-             ? kLoadCellAPullSenseSign * loadCellCountsToForceUnits(sample.deltaCounts, loadCellScaleA())
+             ? kLoadCellAPullSenseSign * loadCellCountsToGramForce(sample.deltaCounts, loadCellScaleA())
              : 0.0f;
 }
 
-float rawForceB(const LoadCellSample& sample) {
+float unfilteredForceB(const LoadCellSample& sample) {
   return sample.valid
-             ? kLoadCellBPullSenseSign * loadCellCountsToForceUnits(sample.deltaCounts, loadCellScaleB())
+             ? kLoadCellBPullSenseSign * loadCellCountsToGramForce(sample.deltaCounts, loadCellScaleB())
              : 0.0f;
 }
 
 void resetForceController(ForceController& controller) {
+  controller.rampedTargetForce = kDefaultRequestedForce;
   controller.integralPwm = 0.0f;
+  controller.filteredForceRateGfPerSecond = 0.0f;
+  controller.dampingPwm = 0.0f;
+  controller.previousMeasuredForce = 0.0f;
+  controller.lastErrorForce = 0.0f;
+  controller.lastDtS = 0.0f;
   controller.commandPullPwm = kStoppedPwm;
+  controller.lastFreshUpdateMs = 0;
+  controller.targetInitialized = false;
+  controller.measurementInitialized = false;
+  controller.limitReleaseActive = false;
+}
+
+float desiredControlTargetForce(const ForceController& controller) {
+  const float safeTargetCeiling = max(kZeroForce,
+                                      controller.limitForce - kForceLimitReleaseHysteresisGf);
+  return min(max(controller.requestedForce, minimumTautForce), safeTargetCeiling);
 }
 
 void resetForceControllers() {
@@ -183,6 +224,7 @@ void stopMotorDrivers() {
 
 void printHardwareSummary() {
   Serial.println(F("ESP32 Pololu G2 two-motor dashboard + dual force control"));
+  Serial.println(F("Force unit: gf (gram-force)"));
 
   Serial.print(F("Motor A PWM pin: "));
   Serial.print(kMotorAPwmPin);
@@ -212,14 +254,41 @@ void printConfig() {
   Serial.print(F("\tdefault_pwm:"));
   Serial.print(kDefaultTestPwm);
   Serial.print(F("\tmax_force_A:"));
-  Serial.print(kMaxAllowedForceA, kConfigPrecision);
-  Serial.print(F("\tforce_limits_enabled:0"));
+  Serial.print(kMaxAllowedForce, kConfigPrecision);
+  Serial.print(F("\tforce_limits_enabled:1"));
+  Serial.print(F("\tforce_unit_gf:1"));
+  Serial.print(F("\tcalibration_saved_A:"));
+  Serial.print(loadCellCalibrationIsSaved('A') ? 1 : 0);
+  Serial.print(F("\tcalibration_saved_B:"));
+  Serial.print(loadCellCalibrationIsSaved('B') ? 1 : 0);
+  Serial.print(F("\tscale_saved_A:"));
+  Serial.print(loadCellScaleIsSaved('A') ? 1 : 0);
+  Serial.print(F("\tscale_saved_B:"));
+  Serial.print(loadCellScaleIsSaved('B') ? 1 : 0);
+  Serial.print(F("\tzero_saved_A:"));
+  Serial.print(loadCellZeroIsSaved('A') ? 1 : 0);
+  Serial.print(F("\tzero_saved_B:"));
+  Serial.print(loadCellZeroIsSaved('B') ? 1 : 0);
+  Serial.print(F("\tmax_force_pull_pwm:"));
+  Serial.print(kMaxForcePullPwm);
+  Serial.print(F("\tmax_force_release_pwm:"));
+  Serial.print(kMaxForceReleasePwm);
+  Serial.print(F("\tkp_pwm_per_gf:"));
+  Serial.print(kKpPwmPerGf, kConfigPrecision);
+  Serial.print(F("\tki_pwm_per_gf_s:"));
+  Serial.print(kKiPwmPerGfSecond, kConfigPrecision);
+  Serial.print(F("\tkd_pwm_per_gf_s:"));
+  Serial.print(kKdPwmPerGfPerSecond, kConfigPrecision);
   Serial.print(F("\tdefault_limit_A:"));
-  Serial.print(kDefaultForceLimitA, kConfigPrecision);
+  Serial.print(kDefaultForceLimit, kConfigPrecision);
   Serial.print(F("\tdefault_target_A:"));
-  Serial.print(kDefaultForceTargetA, kConfigPrecision);
+  Serial.print(kDefaultRequestedForce, kConfigPrecision);
+  Serial.print(F("\tminimum_taut_force:"));
+  Serial.print(minimumTautForce, kConfigPrecision);
+  Serial.print(F("\ttarget_ramp_gf_s:"));
+  Serial.print(targetRampGfPerSecond, kConfigPrecision);
   Serial.print(F("\tstep_A:"));
-  Serial.print(0.01f, kConfigPrecision);
+  Serial.print(kForceTargetStep, kConfigPrecision);
   Serial.print(F("\tmotor_A_pull_sign:"));
   Serial.print(kMotorAPullOutputSign);
   Serial.print(F("\tmotor_B_pull_sign:"));
@@ -257,8 +326,10 @@ void printHelp() {
   Serial.println(F("  stop           stop both motors"));
   Serial.println(F("  sel a|b|both   select motors for manual PWM mode"));
   Serial.println(F("  pwm 25         set signed manual pull PWM command"));
-  Serial.println(F("  force A B      set nonnegative pull-force targets"));
-  Serial.println(F("  limit A B      set non-binding dashboard reference limits"));
+  Serial.println(F("  force A B      set nonnegative requested-force targets in gf"));
+  Serial.println(F("  taut F         set the minimum taut force in gf"));
+  Serial.println(F("  ramp R         set force-target ramp rate in gf/s"));
+  Serial.println(F("  limit A B      set enforced per-cord maximum targets in gf"));
   Serial.println(F("  tare           set current load-cell readings as zero"));
   Serial.println(F("  ?              print config and help"));
 }
@@ -328,8 +399,20 @@ void stopOutputs(const __FlashStringHelper* reason) {
 }
 
 void startOutputs() {
+  if (runMode == RunMode::kForceControl &&
+      (!loadCellCalibrationIsSaved('A') || !loadCellCalibrationIsSaved('B'))) {
+    stopOutputs(F("saved signed gf calibration required for both load cells"));
+    return;
+  }
+
+  const uint32_t nowMs = millis();
+  resetForceControllers();
+  if (runMode == RunMode::kForceControl) {
+    forceA.lastFreshUpdateMs = nowMs;
+    forceB.lastFreshUpdateMs = nowMs;
+  }
   outputEnabled = true;
-  lastHeartbeatMs = millis();
+  lastHeartbeatMs = nowMs;
 
   Serial.print(F("Motors started: mode="));
   Serial.print(runModeName());
@@ -338,9 +421,9 @@ void startOutputs() {
   Serial.print(F(" pwm="));
   Serial.print(commandPwm);
   Serial.print(F(" target_A="));
-  Serial.print(forceA.targetPullA, 3);
+  Serial.print(forceA.requestedForce, 3);
   Serial.print(F(" target_B="));
-  Serial.println(forceB.targetPullA, 3);
+  Serial.println(forceB.requestedForce, 3);
 }
 
 void setRunMode(RunMode nextMode) {
@@ -366,13 +449,13 @@ int clampManualPwm(int pwm) {
   return constrain(pwm, -kMaxTestPwm, kMaxTestPwm);
 }
 
-float clampForceLimit(float limitA) {
-  return absFloat(limitA);
+float clampForceLimit(float limitForce) {
+  return absFloat(limitForce);
 }
 
-float clampForceTarget(float targetA, float limitA) {
-  (void)limitA;
-  return targetA < kZeroForceA ? kZeroForceA : targetA;
+float clampForceTarget(float targetForce, float limitForce) {
+  const float enforcedLimit = min(absFloat(limitForce), kMaxAllowedForce);
+  return constrain(targetForce, kZeroForce, enforcedLimit);
 }
 
 void setCommandPwm(int pwm) {
@@ -384,34 +467,43 @@ void setCommandPwm(int pwm) {
 }
 
 void setForceTargets(float targetA, float targetB) {
-  float nextTargetA = clampForceTarget(targetA, forceA.limitA);
-  float nextTargetB = clampForceTarget(targetB, forceB.limitA);
+  forceA.requestedForce = clampForceTarget(targetA, forceA.limitForce);
+  forceB.requestedForce = clampForceTarget(targetB, forceB.limitForce);
 
-  if (nextTargetA <= kMinimumActiveForceA && forceA.targetPullA > kMinimumActiveForceA) {
-    resetForceController(forceA);
-  }
-  if (nextTargetB <= kMinimumActiveForceA && forceB.targetPullA > kMinimumActiveForceA) {
-    resetForceController(forceB);
-  }
-
-  forceA.targetPullA = nextTargetA;
-  forceB.targetPullA = nextTargetB;
-
-  Serial.print(F("Force target A = "));
-  Serial.print(forceA.targetPullA, 3);
+  Serial.print(F("Requested force A = "));
+  Serial.print(forceA.requestedForce, 3);
   Serial.print(F(" B = "));
-  Serial.println(forceB.targetPullA, 3);
+  Serial.println(forceB.requestedForce, 3);
+}
+
+void setMinimumTautForce(float force) {
+  minimumTautForce = constrain(force, kZeroForce, kMaxAllowedForce);
+
+  Serial.print(F("Minimum taut force = "));
+  Serial.println(minimumTautForce, 3);
+}
+
+void setTargetRamp(float gfPerSecond) {
+  targetRampGfPerSecond = constrain(gfPerSecond,
+                                   kMinimumTargetRampGfPerSecond,
+                                   kMaximumTargetRampGfPerSecond);
+
+  Serial.print(F("Force target ramp = "));
+  Serial.print(targetRampGfPerSecond, 3);
+  Serial.println(F(" gf/s"));
 }
 
 void setForceLimits(float limitA, float limitB) {
-  forceA.limitA = clampForceLimit(limitA);
-  forceB.limitA = clampForceLimit(limitB);
+  forceA.limitForce = clampForceLimit(limitA);
+  forceB.limitForce = clampForceLimit(limitB);
+  forceA.requestedForce = clampForceTarget(forceA.requestedForce, forceA.limitForce);
+  forceB.requestedForce = clampForceTarget(forceB.requestedForce, forceB.limitForce);
   resetForceControllers();
 
   Serial.print(F("Force reference limit A = "));
-  Serial.print(forceA.limitA, 3);
+  Serial.print(forceA.limitForce, 3);
   Serial.print(F(" B = "));
-  Serial.println(forceB.limitA, 3);
+  Serial.println(forceB.limitForce, 3);
 }
 
 bool parseFloatPair(const char* text, float& first, float& second) {
@@ -547,6 +639,28 @@ void handleCommandLine(char* command) {
     return;
   }
 
+  if (strncmp(command, "taut", 4) == 0) {
+    char* end = nullptr;
+    float force = strtof(command + 4, &end);
+    if (end != command + 4) {
+      setMinimumTautForce(force);
+    } else {
+      Serial.println(F("Could not parse minimum taut force."));
+    }
+    return;
+  }
+
+  if (strncmp(command, "ramp", 4) == 0) {
+    char* end = nullptr;
+    float gfPerSecond = strtof(command + 4, &end);
+    if (end != command + 4) {
+      setTargetRamp(gfPerSecond);
+    } else {
+      Serial.println(F("Could not parse target ramp."));
+    }
+    return;
+  }
+
   if (strncmp(command, "limit", 5) == 0) {
     float limitA = 0.0f;
     float limitB = 0.0f;
@@ -558,10 +672,9 @@ void handleCommandLine(char* command) {
     return;
   }
 
-  if (command[0] == '0') {
-    setForceTargets(kZeroForceA, kZeroForceA);
-    commandPwm = kStoppedPwm;
-    stopOutputs(F("zero command"));
+  if (strcmp(command, "0") == 0) {
+    setRunMode(RunMode::kForceControl);
+    setForceTargets(kZeroForce, kZeroForce);
     return;
   }
 
@@ -590,35 +703,97 @@ void pollSerialCommands() {
 }
 
 int updateForceController(ForceController& controller, float measuredPullForce, float dtS) {
-  if (controller.targetPullA <= kMinimumActiveForceA && measuredPullForce <= kZeroForceReleaseDeadbandA) {
-    resetForceController(controller);
-    return kStoppedPwm;
+  const float desiredTargetForce = desiredControlTargetForce(controller);
+  if (!controller.targetInitialized) {
+    controller.rampedTargetForce = constrain(measuredPullForce, kZeroForce, controller.limitForce);
+    controller.targetInitialized = true;
+  } else if (dtS > 0.0f) {
+    const float maxTargetStep = targetRampGfPerSecond * dtS;
+    controller.rampedTargetForce += constrain(desiredTargetForce - controller.rampedTargetForce,
+                                              -maxTargetStep,
+                                              maxTargetStep);
   }
 
-  float errorA = controller.targetPullA - measuredPullForce;
-  float candidateIntegralPwm = controller.integralPwm + errorA * kKiPwmPerAS * dtS;
-  float unclampedPwm = errorA * kKpPwmPerA + candidateIntegralPwm;
-  int targetPwm = constrain(static_cast<int>(roundf(unclampedPwm)), -kMaxControlPwm, kMaxControlPwm);
+  if (!controller.measurementInitialized) {
+    controller.previousMeasuredForce = measuredPullForce;
+    controller.filteredForceRateGfPerSecond = 0.0f;
+    controller.measurementInitialized = true;
+  } else if (dtS > 0.0f) {
+    const float rawForceRate = (measuredPullForce - controller.previousMeasuredForce) / dtS;
+    controller.filteredForceRateGfPerSecond +=
+        (rawForceRate - controller.filteredForceRateGfPerSecond) * kForceRateFilterAlpha;
+    controller.previousMeasuredForce = measuredPullForce;
+  }
+  controller.dampingPwm = constrain(
+      -kKdPwmPerGfPerSecond * controller.filteredForceRateGfPerSecond,
+      -static_cast<float>(kMaxDampingPwm),
+      static_cast<float>(kMaxDampingPwm));
 
-  bool saturatedHigh = targetPwm >= kMaxControlPwm && errorA > kPositiveErrorA;
-  bool saturatedLow = targetPwm <= -kMaxControlPwm && errorA < kNegativeErrorA;
+  if (controller.limitReleaseActive) {
+    controller.limitReleaseActive =
+        measuredPullForce > controller.limitForce - kForceLimitReleaseHysteresisGf;
+  } else {
+    controller.limitReleaseActive = measuredPullForce >= controller.limitForce;
+  }
+
+  if (controller.limitReleaseActive) {
+    controller.integralPwm = 0.0f;
+    controller.commandPullPwm = -kMaxForceReleasePwm;
+    controller.lastErrorForce = controller.rampedTargetForce - measuredPullForce;
+    controller.lastDtS = dtS;
+    return controller.commandPullPwm;
+  }
+
+  const float errorForce = controller.rampedTargetForce - measuredPullForce;
+  const bool withinDeadband = absFloat(errorForce) <= kForceErrorDeadbandGf;
+  const bool targetRamping = absFloat(desiredTargetForce - controller.rampedTargetForce) > kForceErrorDeadbandGf;
+  const bool integralMustUnwind = controller.integralPwm * errorForce < 0.0f;
+  const bool integrate = !withinDeadband && (!targetRamping || integralMustUnwind);
+  const float candidateIntegralPwm = !integrate
+                                         ? controller.integralPwm
+                                         : constrain(
+                                               controller.integralPwm + errorForce * kKiPwmPerGfSecond * dtS,
+                                               -static_cast<float>(kMaxForceReleasePwm),
+                                               static_cast<float>(kMaxForcePullPwm));
+  const float proportionalPwm = withinDeadband ? 0.0f : errorForce * kKpPwmPerGf;
+  const float unclampedPwm = proportionalPwm + candidateIntegralPwm + controller.dampingPwm;
+  int targetPwm = constrain(static_cast<int>(roundf(unclampedPwm)),
+                            -kMaxForceReleasePwm, kMaxForcePullPwm);
+
+  const bool saturatedHigh = targetPwm >= kMaxForcePullPwm && errorForce > 0.0f;
+  const bool saturatedLow = targetPwm <= -kMaxForceReleasePwm && errorForce < 0.0f;
   if (!saturatedHigh && !saturatedLow) {
     controller.integralPwm = candidateIntegralPwm;
   }
 
   int deltaPwm = constrain(targetPwm - controller.commandPullPwm, -kMaxPwmStepPerControl, kMaxPwmStepPerControl);
   controller.commandPullPwm += deltaPwm;
+  controller.lastErrorForce = errorForce;
+  controller.lastDtS = dtS;
   return controller.commandPullPwm;
 }
 
-void updateMotorOutputs(const LoadCellSample& sampleA, const LoadCellSample& sampleB, float dtS) {
+void updateFreshForceController(ForceController& controller,
+                                float measuredPullForce,
+                                uint32_t nowMs) {
+  float dtS = 0.0f;
+  if (controller.lastFreshUpdateMs != 0) {
+    dtS = min((nowMs - controller.lastFreshUpdateMs) / kMillisPerSecond, kMaxFreshSampleDtS);
+  }
+  controller.lastFreshUpdateMs = nowMs;
+  updateForceController(controller, measuredPullForce, dtS);
+}
+
+void updateMotorOutputs(const LoadCellSample& sampleA,
+                        const LoadCellSample& sampleB,
+                        uint32_t nowMs) {
   if (!outputEnabled) {
     resetForceControllers();
     stopMotorDrivers();
     return;
   }
 
-  if (millis() - lastHeartbeatMs > kHeartbeatTimeoutMs) {
+  if (nowMs - lastHeartbeatMs > kHeartbeatTimeoutMs) {
     stopOutputs(F("heartbeat timeout"));
     return;
   }
@@ -630,30 +805,49 @@ void updateMotorOutputs(const LoadCellSample& sampleA, const LoadCellSample& sam
     return;
   }
 
-  if ((forceA.targetPullA > kMinimumActiveForceA || outputPwmA != 0) && !sampleA.valid) {
+  if (!sampleA.valid) {
     stopOutputs(F("load cell A not ready"));
     return;
   }
 
-  if ((forceB.targetPullA > kMinimumActiveForceA || outputPwmB != 0) && !sampleB.valid) {
+  if (!sampleB.valid) {
     stopOutputs(F("load cell B not ready"));
     return;
   }
 
-  int pullPwmA = updateForceController(forceA, pullForceA(sampleA), dtS);
-  int pullPwmB = updateForceController(forceB, pullForceB(sampleB), dtS);
-  applyMotorOutputs(kMotorAPullOutputSign * pullPwmA, kMotorBPullOutputSign * pullPwmB);
+  if (nowMs - forceA.lastFreshUpdateMs > kForceSampleTimeoutMs) {
+    stopOutputs(F("load cell A sample timeout"));
+    return;
+  }
+
+  if (nowMs - forceB.lastFreshUpdateMs > kForceSampleTimeoutMs) {
+    stopOutputs(F("load cell B sample timeout"));
+    return;
+  }
+
+  if (sampleA.fresh) {
+    updateFreshForceController(forceA, pullForceA(sampleA), nowMs);
+  }
+  if (sampleB.fresh) {
+    updateFreshForceController(forceB, pullForceB(sampleB), nowMs);
+  }
+
+  applyMotorOutputs(kMotorAPullOutputSign * forceA.commandPullPwm,
+                    kMotorBPullOutputSign * forceB.commandPullPwm);
 }
 
 bool forceAActive() {
-  return runMode == RunMode::kForceControl && (forceA.targetPullA > kMinimumActiveForceA || outputPwmA != 0);
+  return runMode == RunMode::kForceControl;
 }
 
 bool forceBActive() {
-  return runMode == RunMode::kForceControl && (forceB.targetPullA > kMinimumActiveForceA || outputPwmB != 0);
+  return runMode == RunMode::kForceControl;
 }
 
 void printDashboardTelemetry(const LoadCellSample& sampleA, const LoadCellSample& sampleB) {
+  const float measuredForceA = pullForceA(sampleA);
+  const float measuredForceB = pullForceB(sampleB);
+
   Serial.print(F("mode_id:3"));
 
   Serial.print(F("\trun_mode:"));
@@ -669,22 +863,61 @@ void printDashboardTelemetry(const LoadCellSample& sampleA, const LoadCellSample
   Serial.print(runMode == RunMode::kManualPwm ? (selectionIncludesB() ? 1 : 0) : (forceBActive() ? 1 : 0));
 
   Serial.print(F("\tlimit_A:"));
-  Serial.print(forceA.limitA, 3);
+  Serial.print(forceA.limitForce, 3);
 
   Serial.print(F("\tlimit_B:"));
-  Serial.print(forceB.limitA, 3);
+  Serial.print(forceB.limitForce, 3);
 
   Serial.print(F("\ttarget_A:"));
-  Serial.print(forceA.targetPullA, 3);
+  Serial.print(forceA.requestedForce, 3);
 
   Serial.print(F("\ttarget_B:"));
-  Serial.print(forceB.targetPullA, 3);
+  Serial.print(forceB.requestedForce, 3);
+
+  Serial.print(F("\tcontrol_target_A:"));
+  Serial.print(forceA.rampedTargetForce, 3);
+
+  Serial.print(F("\tcontrol_target_B:"));
+  Serial.print(forceB.rampedTargetForce, 3);
+
+  Serial.print(F("\tdesired_target_A:"));
+  Serial.print(desiredControlTargetForce(forceA), 3);
+
+  Serial.print(F("\tdesired_target_B:"));
+  Serial.print(desiredControlTargetForce(forceB), 3);
+
+  Serial.print(F("\tminimum_taut_force:"));
+  Serial.print(minimumTautForce, 3);
 
   Serial.print(F("\tpull_A:"));
-  Serial.print(pullForceA(sampleA), 3);
+  Serial.print(measuredForceA, 3);
 
   Serial.print(F("\tpull_B:"));
-  Serial.print(pullForceB(sampleB), 3);
+  Serial.print(measuredForceB, 3);
+
+  Serial.print(F("\tintegral_pwm_A:"));
+  Serial.print(forceA.integralPwm, 3);
+
+  Serial.print(F("\tintegral_pwm_B:"));
+  Serial.print(forceB.integralPwm, 3);
+
+  Serial.print(F("\tdamping_pwm_A:"));
+  Serial.print(forceA.dampingPwm, 3);
+
+  Serial.print(F("\tdamping_pwm_B:"));
+  Serial.print(forceB.dampingPwm, 3);
+
+  Serial.print(F("\tforce_rate_A:"));
+  Serial.print(forceA.filteredForceRateGfPerSecond, 2);
+
+  Serial.print(F("\tforce_rate_B:"));
+  Serial.print(forceB.filteredForceRateGfPerSecond, 2);
+
+  Serial.print(F("\tlimit_release_A:"));
+  Serial.print(forceA.limitReleaseActive ? 1 : 0);
+
+  Serial.print(F("\tlimit_release_B:"));
+  Serial.print(forceB.limitReleaseActive ? 1 : 0);
 
   Serial.print(F("\tpwm_A:"));
   Serial.print(outputPwmA);
@@ -692,32 +925,22 @@ void printDashboardTelemetry(const LoadCellSample& sampleA, const LoadCellSample
   Serial.print(F("\tpwm_B:"));
   Serial.print(outputPwmB);
 
-  Serial.print(F("\traw_A:"));
-  Serial.print(rawForceA(sampleA), 3);
-  Serial.print(F("\tfiltered_A:"));
-  Serial.print(pullForceA(sampleA), 3);
-  Serial.print(F("\tabs_A:"));
-  Serial.print(absFloat(pullForceA(sampleA)), 3);
+  Serial.print(F("\tcontrol_pwm_A:"));
+  Serial.print(forceA.commandPullPwm);
 
-  Serial.print(F("\traw_B:"));
-  Serial.print(rawForceB(sampleB), 3);
-  Serial.print(F("\tfiltered_B:"));
-  Serial.print(pullForceB(sampleB), 3);
-  Serial.print(F("\tabs_B:"));
-  Serial.print(absFloat(pullForceB(sampleB)), 3);
+  Serial.print(F("\tcontrol_pwm_B:"));
+  Serial.print(forceB.commandPullPwm);
+
+  Serial.print(F("\tunfiltered_A:"));
+  Serial.print(unfilteredForceA(sampleA), 3);
+
+  Serial.print(F("\tunfiltered_B:"));
+  Serial.print(unfilteredForceB(sampleB), 3);
 
   Serial.print(F("\tload_ready_A:"));
   Serial.print(sampleA.connected ? 1 : 0);
   Serial.print(F("\tload_valid_A:"));
   Serial.print(sampleA.valid ? 1 : 0);
-  Serial.print(F("\tload_raw_A:"));
-  Serial.print(sampleA.rawCounts);
-  Serial.print(F("\tload_delta_A:"));
-  Serial.print(sampleA.deltaCounts);
-  Serial.print(F("\tload_filtered_A:"));
-  Serial.print(sampleA.filteredCounts, 1);
-  Serial.print(F("\tload_zero_A:"));
-  Serial.print(sampleA.zeroCounts);
   Serial.print(F("\tload_missed_A:"));
   Serial.print(sampleA.missedSamples);
   Serial.print(F("\tload_reconnect_A:"));
@@ -727,23 +950,10 @@ void printDashboardTelemetry(const LoadCellSample& sampleA, const LoadCellSample
   Serial.print(sampleB.connected ? 1 : 0);
   Serial.print(F("\tload_valid_B:"));
   Serial.print(sampleB.valid ? 1 : 0);
-  Serial.print(F("\tload_raw_B:"));
-  Serial.print(sampleB.rawCounts);
-  Serial.print(F("\tload_delta_B:"));
-  Serial.print(sampleB.deltaCounts);
-  Serial.print(F("\tload_filtered_B:"));
-  Serial.print(sampleB.filteredCounts, 1);
-  Serial.print(F("\tload_zero_B:"));
-  Serial.print(sampleB.zeroCounts);
   Serial.print(F("\tload_missed_B:"));
   Serial.print(sampleB.missedSamples);
   Serial.print(F("\tload_reconnect_B:"));
   Serial.print(sampleB.reconnectCount);
-
-  Serial.print(F("\tcounts_per_force_A:"));
-  Serial.print(loadCellScaleA(), 3);
-  Serial.print(F("\tcounts_per_force_B:"));
-  Serial.print(loadCellScaleB(), 3);
 
   Serial.println();
 }
@@ -791,8 +1001,9 @@ void setup() {
   delay(kPreCalibrationDelayMs);
   printLoadCellStatuses();
   stopOutputs(F("boot"));
-  setForceLimits(kDefaultForceLimitA, kDefaultForceLimitA);
-  setForceTargets(kDefaultForceTargetA, kDefaultForceTargetA);
+  setForceLimits(kDefaultForceLimit, kDefaultForceLimit);
+  setMinimumTautForce(kDefaultMinimumTautForce);
+  setForceTargets(kDefaultRequestedForce, kDefaultRequestedForce);
   printConfig();
   printHelp();
 
@@ -810,11 +1021,10 @@ void loop() {
   reconnectMissingLoadCells(now);
 
   if (now - lastControlMs >= kControlPeriodMs) {
-    float dtS = (now - lastControlMs) / kMillisPerSecond;
     lastControlMs = now;
     latestSampleA = loadCellA.readSample();
     latestSampleB = loadCellB.readSample();
-    updateMotorOutputs(latestSampleA, latestSampleB, dtS);
+    updateMotorOutputs(latestSampleA, latestSampleB, now);
   }
 
   if (now - lastTelemetryMs >= kTelemetryPeriodMs) {

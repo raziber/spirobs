@@ -376,7 +376,7 @@
     <main class="main">
       <section class="plot-panel" aria-label="Live load-cell plot">
         <div class="plot-head">
-          <div class="plot-title">Live readings</div>
+          <div class="plot-title">Live force (gf)</div>
           <div class="plot-meta" id="plotMeta">0 samples</div>
         </div>
         <div class="canvas-wrap">
@@ -390,28 +390,16 @@
           <div class="metric-value" id="touchValue">idle</div>
         </article>
         <article class="metric">
-          <div class="metric-label">Touch signal A / threshold</div>
+          <div class="metric-label">Touch signal A / threshold (gf)</div>
           <div class="metric-value small" id="spikeValue">--</div>
         </article>
         <article class="metric">
-          <div class="metric-label">Filtered delta A / B</div>
-          <div class="metric-value" id="filteredValue">--</div>
-        </article>
-        <article class="metric">
-          <div class="metric-label">Calibrated force A / B</div>
+          <div class="metric-label">Filtered force A / B (gf)</div>
           <div class="metric-value" id="forceValue">--</div>
         </article>
         <article class="metric">
-          <div class="metric-label">Raw delta A / B</div>
+          <div class="metric-label">Unfiltered force A / B (gf)</div>
           <div class="metric-value" id="deltaValue">--</div>
-        </article>
-        <article class="metric">
-          <div class="metric-label">Raw ADC A / B</div>
-          <div class="metric-value small" id="rawValue">--</div>
-        </article>
-        <article class="metric">
-          <div class="metric-label">Zero A / B</div>
-          <div class="metric-value small" id="zeroValue">--</div>
         </article>
 
         <section class="side-panel">
@@ -422,22 +410,22 @@
         <section class="side-panel">
           <h2>Detection</h2>
           <div class="threshold-row">
-            <input class="number-input" id="touchThresholdInput" type="number" min="50" step="50" disabled>
+            <input class="number-input" id="touchThresholdInput" type="number" min="1" step="1" disabled aria-label="Touch threshold in gram-force">
             <button class="button" id="applyThresholdButton" type="button" disabled>Apply</button>
           </div>
         </section>
 
         <section class="side-panel">
           <h2>Calibration</h2>
-          <p class="hint">First relax the mechanism and click Set zero. Then apply a known force to one cell, enter that force in your chosen units, and calibrate that cell. Repeat for the other cell using the same units.</p>
-          <input class="number-input" id="referenceForceInput" type="number" min="0.0001" step="any" value="1" disabled aria-label="Known reference force">
+          <p class="hint">All force values use gram-force (gf). First relax the mechanism and click Set zero. Then apply a known gram-force to one cell and calibrate it. Repeat for the other cell.</p>
+          <input class="number-input" id="referenceForceInput" type="number" min="1" step="1" value="100" disabled aria-label="Known reference force in gram-force">
           <div class="calibration-actions">
             <button class="button" id="calibrateAButton" type="button" disabled>Calibrate A</button>
             <button class="button" id="calibrateBButton" type="button" disabled>Calibrate B</button>
           </div>
           <div class="kv" style="margin-top: 10px">
-            <div class="kv-row"><span>Counts / force A</span><strong id="scaleAValue">--</strong></div>
-            <div class="kv-row"><span>Counts / force B</span><strong id="scaleBValue">--</strong></div>
+            <div class="kv-row"><span>Counts / gf A</span><strong id="scaleAValue">--</strong></div>
+            <div class="kv-row"><span>Counts / gf B</span><strong id="scaleBValue">--</strong></div>
           </div>
         </section>
 
@@ -448,6 +436,7 @@
             <div class="kv-row"><span>I2C</span><strong id="i2cValue">--</strong></div>
             <div class="kv-row"><span>Pins A/B</span><strong id="pinValue">--</strong></div>
             <div class="kv-row"><span>Ready A/B</span><strong id="readyValue">--</strong></div>
+            <div class="kv-row"><span>Saved calibration A/B</span><strong id="calibrationValue">--</strong></div>
             <div class="kv-row"><span>Sample dt</span><strong id="dtValue">--</strong></div>
             <div class="kv-row"><span>Missed A/B</span><strong id="missedValue">--</strong></div>
             <div class="kv-row"><span>Reconnects A/B</span><strong id="reconnectValue">--</strong></div>
@@ -460,16 +449,14 @@
   <script>
     const MAX_WINDOW_MS = 30000;
     const BAUD_RATE = 230400;
-    const APP_VERSION = "calibration-v1";
+    const APP_VERSION = "calibration-gf-v2";
     const DRAW_INTERVAL_MS = 33;
     const READOUT_INTERVAL_MS = 80;
     const SERIES = [
-      { key: "load_filtered_A", label: "Filtered A", color: "#12805c", enabled: true },
-      { key: "load_filtered_B", label: "Filtered B", color: "#0f766e", enabled: true },
-      { key: "load_delta_A", label: "Delta A", color: "#1267a8", enabled: true },
-      { key: "load_delta_B", label: "Delta B", color: "#b55f00", enabled: true },
-      { key: "load_raw_A", label: "Raw ADC A", color: "#8b5cf6", enabled: false },
-      { key: "load_raw_B", label: "Raw ADC B", color: "#b3261e", enabled: false },
+      { key: "force_A", label: "Filtered A (gf)", color: "#12805c", enabled: true },
+      { key: "force_B", label: "Filtered B (gf)", color: "#0f766e", enabled: true },
+      { key: "unfiltered_force_A", label: "Unfiltered A (gf)", color: "#1267a8", enabled: false },
+      { key: "unfiltered_force_B", label: "Unfiltered B (gf)", color: "#b55f00", enabled: false },
     ];
 
     const elements = {
@@ -481,11 +468,8 @@
       tareButton: document.querySelector("#tareButton"),
       clearButton: document.querySelector("#clearButton"),
       exportButton: document.querySelector("#exportButton"),
-      filteredValue: document.querySelector("#filteredValue"),
       forceValue: document.querySelector("#forceValue"),
       deltaValue: document.querySelector("#deltaValue"),
-      rawValue: document.querySelector("#rawValue"),
-      zeroValue: document.querySelector("#zeroValue"),
       touchMetric: document.querySelector("#touchMetric"),
       touchValue: document.querySelector("#touchValue"),
       spikeValue: document.querySelector("#spikeValue"),
@@ -494,6 +478,7 @@
       i2cValue: document.querySelector("#i2cValue"),
       pinValue: document.querySelector("#pinValue"),
       readyValue: document.querySelector("#readyValue"),
+      calibrationValue: document.querySelector("#calibrationValue"),
       dtValue: document.querySelector("#dtValue"),
       missedValue: document.querySelector("#missedValue"),
       reconnectValue: document.querySelector("#reconnectValue"),
@@ -687,10 +672,10 @@
       if (Number.isFinite(fields.sensor_B_scl_pin)) {
         state.config.sensor_B_scl_pin = fields.sensor_B_scl_pin;
       }
-      if (Number.isFinite(fields.touch_threshold)) {
-        state.config.touch_threshold = fields.touch_threshold;
+      if (Number.isFinite(fields.touch_threshold_gf)) {
+        state.config.touch_threshold_gf = fields.touch_threshold_gf;
         if (document.activeElement !== elements.touchThresholdInput) {
-          elements.touchThresholdInput.value = Math.round(fields.touch_threshold);
+          elements.touchThresholdInput.value = fields.touch_threshold_gf.toFixed(1);
         }
       }
       if (Number.isFinite(fields.counts_per_force_A)) {
@@ -722,7 +707,7 @@
       handleFields(fields);
 
       if (fields.touch_event === 1) {
-        setStatus(`Touch signal ${formatNumber(fields.touch_signal, 0)}`, "connected");
+        setStatus(`Touch signal ${formatNumber(fields.touch_signal_gf, 1)} gf`, "connected");
       } else if (fields.sample_gap === 1) {
         setStatus(`Sample gap: ${fields.reason || "waiting"}`, "connected");
       } else if (fields.touch_threshold_status === 1) {
@@ -753,32 +738,25 @@
     function updateReadouts() {
       const latest = state.latest;
       const touchActive = latest.touch === 1;
-      const filteredA = latestNumber("load_filtered_A", "load_filtered");
-      const filteredB = latestNumber("load_filtered_B");
       const forceA = latestNumber("force_A");
       const forceB = latestNumber("force_B");
-      const deltaA = latestNumber("load_delta_A", "load_delta");
-      const deltaB = latestNumber("load_delta_B");
-      const rawA = latestNumber("load_raw_A", "load_raw");
-      const rawB = latestNumber("load_raw_B");
-      const zeroA = latestNumber("zero_A", "zero_raw");
-      const zeroB = latestNumber("zero_B");
+      const unfilteredForceA = latestNumber("unfiltered_force_A");
+      const unfilteredForceB = latestNumber("unfiltered_force_B");
       const readyA = latestNumber("load_ready_A", "ready");
       const readyB = latestNumber("load_ready_B");
       const missedA = latestNumber("missed_A", "missed_samples");
       const missedB = latestNumber("missed_B");
       const reconnectA = latestNumber("reconnect_A", "reconnect_count");
       const reconnectB = latestNumber("reconnect_B");
+      const calibrationSavedA = latestNumber("calibration_saved_A");
+      const calibrationSavedB = latestNumber("calibration_saved_B");
       elements.touchMetric.dataset.touch = touchActive ? "active" : "idle";
       elements.touchValue.textContent = touchActive ? "touch" : "idle";
-      elements.spikeValue.textContent = Number.isFinite(latest.touch_signal) && Number.isFinite(latest.touch_threshold)
-        ? `${formatNumber(latest.touch_signal, 0)} / ${formatNumber(latest.touch_threshold, 0)}`
+      elements.spikeValue.textContent = Number.isFinite(latest.touch_signal_gf) && Number.isFinite(latest.touch_threshold_gf)
+        ? `${formatNumber(latest.touch_signal_gf, 1)} / ${formatNumber(latest.touch_threshold_gf, 1)}`
         : "--";
-      elements.filteredValue.textContent = formatPair(filteredA, filteredB, 1);
-      elements.forceValue.textContent = formatPair(forceA, forceB, 3);
-      elements.deltaValue.textContent = formatPair(deltaA, deltaB, 0);
-      elements.rawValue.textContent = formatPair(rawA, rawB, 0);
-      elements.zeroValue.textContent = formatPair(zeroA, zeroB, 0);
+      elements.forceValue.textContent = formatPair(forceA, forceB, 1);
+      elements.deltaValue.textContent = formatPair(unfilteredForceA, unfilteredForceB, 1);
       elements.modeValue.textContent = Number.isFinite(latest.mode_id) ? `mode ${latest.mode_id}` : "--";
       elements.i2cValue.textContent = Number.isFinite(latest.i2c_addr) ? `0x${Math.round(latest.i2c_addr).toString(16).padStart(2, "0")}` : "--";
       const sensorASda = Number.isFinite(state.config.sensor_A_sda_pin) ? state.config.sensor_A_sda_pin : state.config.sda_pin;
@@ -788,6 +766,7 @@
         ? `A ${sensorASda}/${sensorAScl} / B ${state.config.sensor_B_sda_pin}/${state.config.sensor_B_scl_pin}`
         : "--";
       elements.readyValue.textContent = `${formatReady(readyA)} / ${formatReady(readyB)}`;
+      elements.calibrationValue.textContent = `${calibrationSavedA === 1 ? "yes" : "no"} / ${calibrationSavedB === 1 ? "yes" : "no"}`;
       elements.dtValue.textContent = Number.isFinite(latest.dt_ms) ? `${formatNumber(latest.dt_ms, 0)} ms` : "--";
       elements.missedValue.textContent = formatPair(missedA, missedB, 0);
       elements.reconnectValue.textContent = formatPair(reconnectA, reconnectB, 0);
@@ -872,7 +851,7 @@
         }
 
         ctx.strokeStyle = series.color;
-        ctx.lineWidth = series.key.startsWith("load_filtered") ? 2.4 : 1.8;
+        ctx.lineWidth = series.key.startsWith("force_") ? 2.4 : 1.8;
         ctx.beginPath();
 
         let hasPoint = false;
@@ -933,9 +912,7 @@
           ctx.lineTo(x, plotBottom);
           ctx.stroke();
 
-          const markerValue = Number.isFinite(sample.load_filtered_A)
-            ? sample.load_filtered_A
-            : sample.load_delta_A;
+          const markerValue = sample.force_A;
           if (Number.isFinite(markerValue)) {
             const unclampedY = plotBottom - ((markerValue - bounds.min) / (bounds.max - bounds.min)) * plotHeight;
             const y = Math.max(plotTop + 5, Math.min(plotBottom - 5, unclampedY));
@@ -992,18 +969,18 @@
     }
 
     async function applyTouchThreshold() {
-      const threshold = Math.round(Number.parseFloat(elements.touchThresholdInput.value));
-      if (!Number.isFinite(threshold)) {
+      const thresholdGf = Number.parseFloat(elements.touchThresholdInput.value);
+      if (!Number.isFinite(thresholdGf) || thresholdGf <= 0) {
         setStatus("Touch threshold is not a number", "error");
         return;
       }
-      await sendCommand(`threshold ${threshold}`);
+      await sendCommand(`threshold ${thresholdGf.toFixed(2)}`);
     }
 
     async function calibrateSensor(sensorId) {
       const referenceForce = Number.parseFloat(elements.referenceForceInput.value);
       if (!Number.isFinite(referenceForce) || referenceForce <= 0) {
-        setStatus("Known force must be greater than zero", "error");
+        setStatus("Known gram-force must be greater than zero", "error");
         return;
       }
       setStatus(`Measuring load cell ${sensorId}...`, "idle");
@@ -1140,21 +1117,17 @@
     }
 
     function exportCsv() {
-      const rows = [["ms", "load_raw_A", "zero_A", "load_delta_A", "load_filtered_A", "load_raw_B", "zero_B", "load_delta_B", "load_filtered_B", "touch_signal_A", "touch_threshold_A", "touch_armed_A", "touch_A", "touch_event_A", "touch_count_A", "missed_A", "missed_B", "reconnect_A", "reconnect_B", "ready_A", "ready_B"]];
+      const rows = [["ms", "force_A_gf", "unfiltered_force_A_gf", "force_B_gf", "unfiltered_force_B_gf", "touch_signal_A_gf", "touch_threshold_A_gf", "touch_armed_A", "touch_A", "touch_event_A", "touch_count_A", "missed_A", "missed_B", "reconnect_A", "reconnect_B", "ready_A", "ready_B"]];
       const start = state.samples[0]?.t || 0;
       for (const sample of state.samples) {
         rows.push([
           Math.round(sample.t - start),
-          sample.load_raw_A ?? "",
-          sample.zero_A ?? "",
-          sample.load_delta_A ?? "",
-          sample.load_filtered_A ?? "",
-          sample.load_raw_B ?? "",
-          sample.zero_B ?? "",
-          sample.load_delta_B ?? "",
-          sample.load_filtered_B ?? "",
-          sample.touch_signal ?? "",
-          sample.touch_threshold ?? "",
+          sample.force_A ?? "",
+          sample.unfiltered_force_A ?? "",
+          sample.force_B ?? "",
+          sample.unfiltered_force_B ?? "",
+          sample.touch_signal_gf ?? "",
+          sample.touch_threshold_gf ?? "",
           sample.touch_armed ?? "",
           sample.touch ?? "",
           sample.touch_event ?? "",
