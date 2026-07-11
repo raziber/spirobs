@@ -1,6 +1,6 @@
 {
   "name": "packing reaching wrapping grasping",
-  "units": "A",
+  "units": "FU",
   "steps": [
     {
       "phase": "packing",

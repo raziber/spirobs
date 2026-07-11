@@ -6,7 +6,10 @@
 #include "CurrentTelemetry.h"
 #include "ForceControlConfig.h"
 #include "MotorDriver.h"
+#include "NetworkConsole.h"
 #include "SpiRobsConfig.h"
+
+#define Serial spirobs::networkConsole()
 
 namespace spirobs::constant_force_mode {
 namespace {

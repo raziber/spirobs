@@ -5,10 +5,13 @@
 #include <stdlib.h>
 #include <string.h>
 
-#include "CurrentSensor.h"
-#include "CurrentTelemetry.h"
+#include "LoadCellCalibration.h"
+#include "LoadCellSensor.h"
 #include "MotorDriver.h"
+#include "NetworkConsole.h"
 #include "SpiRobsConfig.h"
+
+#define Serial spirobs::networkConsole()
 
 namespace spirobs::current_plotter_test_mode {
 namespace {
@@ -18,6 +21,7 @@ constexpr uint32_t kStartupDelayMs = 1000;
 constexpr uint32_t kPreCalibrationDelayMs = 500;
 constexpr uint32_t kControlPeriodMs = 5;
 constexpr uint32_t kTelemetryPeriodMs = 20;
+constexpr uint32_t kLoadCellReconnectIntervalMs = 1000;
 constexpr uint32_t kHeartbeatTimeoutMs = 700;
 constexpr float kMillisPerSecond = 1000.0f;
 
@@ -29,13 +33,13 @@ constexpr int kMaxPwmStepPerControl = 4;
 
 constexpr int kMotorAPullOutputSign = -1;
 constexpr int kMotorBPullOutputSign = 1;
-constexpr float kMotorAPullSenseSign = 1.0f;
-constexpr float kMotorBPullSenseSign = -1.0f;
+constexpr float kLoadCellAPullSenseSign = 1.0f;
+constexpr float kLoadCellBPullSenseSign = 1.0f;
 
 constexpr float kZeroForceA = 0.0f;
 constexpr float kDefaultForceTargetA = kZeroForceA;
-constexpr float kDefaultForceLimitA = 7.0f;
-constexpr float kMaxAllowedForceA = 7.0f;
+constexpr float kDefaultForceLimitA = 250.0f;
+constexpr float kMaxAllowedForceA = 1000.0f;
 constexpr float kMinimumActiveForceA = 0.0f;
 constexpr float kZeroForceReleaseDeadbandA = 0.03f;
 constexpr float kKpPwmPerA = 24.0f;
@@ -67,15 +71,16 @@ struct ForceController {
 
 MotorDriver motorA(kMotorAPwmPin, kMotorADirPin, kMotorAPwmChannel);
 MotorDriver motorB(kMotorBPwmPin, kMotorBDirPin, kMotorBPwmChannel);
-CurrentSensor currentA(kCurrentSenseAPin);
-CurrentSensor currentB(kCurrentSenseBPin);
+TwoWire loadCellWireB(1);
+LoadCellSensor loadCellA(Wire, kLoadCellASdaPin, kLoadCellASclPin);
+LoadCellSensor loadCellB(loadCellWireB, kLoadCellBSdaPin, kLoadCellBSclPin);
 
 MotorSelection selection = MotorSelection::kMotorA;
 RunMode runMode = RunMode::kManualPwm;
 ForceController forceA;
 ForceController forceB;
-CurrentSample latestSampleA;
-CurrentSample latestSampleB;
+LoadCellSample latestSampleA;
+LoadCellSample latestSampleB;
 
 int commandPwm = kDefaultTestPwm;
 int outputPwmA = kStoppedPwm;
@@ -84,6 +89,7 @@ bool outputEnabled = false;
 uint32_t lastHeartbeatMs = 0;
 uint32_t lastControlMs = 0;
 uint32_t lastTelemetryMs = 0;
+uint32_t lastLoadCellReconnectMs = 0;
 char commandBuffer[kCommandBufferSize] = {};
 uint8_t commandLength = 0;
 
@@ -123,12 +129,32 @@ float absFloat(float value) {
   return value < 0.0f ? -value : value;
 }
 
-float pullCurrentA(const CurrentSample& sample) {
-  return kMotorAPullSenseSign * sample.filteredA;
+float loadCellCountsToForceUnits(float counts, float countsPerForceUnit) {
+  return counts / countsPerForceUnit;
 }
 
-float pullCurrentB(const CurrentSample& sample) {
-  return kMotorBPullSenseSign * sample.filteredA;
+float pullForceA(const LoadCellSample& sample) {
+  return sample.valid
+             ? kLoadCellAPullSenseSign * loadCellCountsToForceUnits(sample.filteredCounts, loadCellScaleA())
+             : 0.0f;
+}
+
+float pullForceB(const LoadCellSample& sample) {
+  return sample.valid
+             ? kLoadCellBPullSenseSign * loadCellCountsToForceUnits(sample.filteredCounts, loadCellScaleB())
+             : 0.0f;
+}
+
+float rawForceA(const LoadCellSample& sample) {
+  return sample.valid
+             ? kLoadCellAPullSenseSign * loadCellCountsToForceUnits(sample.deltaCounts, loadCellScaleA())
+             : 0.0f;
+}
+
+float rawForceB(const LoadCellSample& sample) {
+  return sample.valid
+             ? kLoadCellBPullSenseSign * loadCellCountsToForceUnits(sample.deltaCounts, loadCellScaleB())
+             : 0.0f;
 }
 
 void resetForceController(ForceController& controller) {
@@ -168,11 +194,15 @@ void printHardwareSummary() {
   Serial.print(F(" DIR pin: "));
   Serial.println(kMotorBDirPin);
 
-  Serial.print(F("Current sense A pin: GPIO"));
-  Serial.println(kCurrentSenseAPin);
+  Serial.print(F("Load cell A SDA GPIO"));
+  Serial.print(kLoadCellASdaPin);
+  Serial.print(F(" SCL GPIO"));
+  Serial.println(kLoadCellASclPin);
 
-  Serial.print(F("Current sense B pin: GPIO"));
-  Serial.println(kCurrentSenseBPin);
+  Serial.print(F("Load cell B SDA GPIO"));
+  Serial.print(kLoadCellBSdaPin);
+  Serial.print(F(" SCL GPIO"));
+  Serial.println(kLoadCellBSclPin);
 }
 
 void printConfig() {
@@ -183,6 +213,7 @@ void printConfig() {
   Serial.print(kDefaultTestPwm);
   Serial.print(F("\tmax_force_A:"));
   Serial.print(kMaxAllowedForceA, kConfigPrecision);
+  Serial.print(F("\tforce_limits_enabled:0"));
   Serial.print(F("\tdefault_limit_A:"));
   Serial.print(kDefaultForceLimitA, kConfigPrecision);
   Serial.print(F("\tdefault_target_A:"));
@@ -201,10 +232,20 @@ void printConfig() {
   Serial.print(kMotorBPwmPin);
   Serial.print(F("\tmotor_B_dir_pin:"));
   Serial.print(kMotorBDirPin);
-  Serial.print(F("\tsensor_A_pin:"));
-  Serial.print(kCurrentSenseAPin);
-  Serial.print(F("\tsensor_B_pin:"));
-  Serial.println(kCurrentSenseBPin);
+  Serial.print(F("\tsensor_A_sda_pin:"));
+  Serial.print(kLoadCellASdaPin);
+  Serial.print(F("\tsensor_A_scl_pin:"));
+  Serial.print(kLoadCellASclPin);
+  Serial.print(F("\tsensor_B_sda_pin:"));
+  Serial.print(kLoadCellBSdaPin);
+  Serial.print(F("\tsensor_B_scl_pin:"));
+  Serial.print(kLoadCellBSclPin);
+  Serial.print(F("\tload_cell_i2c_addr:"));
+  Serial.print(kLoadCellI2cAddress);
+  Serial.print(F("\tload_cell_counts_per_force_A:"));
+  Serial.print(loadCellScaleA(), kConfigPrecision);
+  Serial.print(F("\tload_cell_counts_per_force_B:"));
+  Serial.println(loadCellScaleB(), kConfigPrecision);
 }
 
 void printHelp() {
@@ -217,26 +258,64 @@ void printHelp() {
   Serial.println(F("  sel a|b|both   select motors for manual PWM mode"));
   Serial.println(F("  pwm 25         set signed manual pull PWM command"));
   Serial.println(F("  force A B      set nonnegative pull-force targets"));
-  Serial.println(F("  limit A B      set absolute force limits"));
+  Serial.println(F("  limit A B      set non-binding dashboard reference limits"));
+  Serial.println(F("  tare           set current load-cell readings as zero"));
   Serial.println(F("  ?              print config and help"));
 }
 
-void calibrateCurrentZero() {
-  Serial.println(F("Calibrating current sensor zero offsets. Motors must be stopped."));
+void printLoadCellStatus(char sensorId, const LoadCellSensor& sensor) {
+  const LoadCellSample sample = sensor.lastSample();
+  Serial.print(F("load_cell_"));
+  Serial.print(sensorId);
+  Serial.print(F("_status:"));
+  Serial.print(sensor.connected() ? 1 : 0);
+  Serial.print(F("\tsda_pin:"));
+  Serial.print(sensor.sdaPin());
+  Serial.print(F("\tscl_pin:"));
+  Serial.print(sensor.sclPin());
+  Serial.print(F("\tzero_raw:"));
+  Serial.print(sample.zeroCounts);
+  Serial.print(F("\tmissed_samples:"));
+  Serial.print(sample.missedSamples);
+  Serial.print(F("\treconnect_count:"));
+  Serial.println(sample.reconnectCount);
+}
 
+void printLoadCellStatuses() {
+  printLoadCellStatus('A', loadCellA);
+  printLoadCellStatus('B', loadCellB);
+}
+
+void tareLoadCells() {
+  Serial.println(F("Taring load cells. Motors must be stopped."));
+  outputEnabled = false;
+  resetForceControllers();
   stopMotorDrivers();
   delay(500);
 
-  float zeroVoltageA = currentA.calibrateZero();
-  float zeroVoltageB = currentB.calibrateZero();
+  bool tareA = loadCellA.tare();
+  bool tareB = loadCellB.tare();
+  latestSampleA = loadCellA.lastSample();
+  latestSampleB = loadCellB.lastSample();
+  const bool savedA = tareA && saveLoadCellZero('A', latestSampleA.zeroCounts);
+  const bool savedB = tareB && saveLoadCellZero('B', latestSampleB.zeroCounts);
 
-  Serial.print(F("Current zero A voltage = "));
-  Serial.print(zeroVoltageA, 4);
-  Serial.println(F(" V"));
+  Serial.print(F("tare_status:"));
+  Serial.print(tareA && tareB && savedA && savedB ? 1 : 0);
+  Serial.print(F("\tA:"));
+  Serial.print(tareA ? 1 : 0);
+  Serial.print(F("\tB:"));
+  Serial.print(tareB ? 1 : 0);
+  Serial.print(F("\tzero_A:"));
+  Serial.print(latestSampleA.zeroCounts);
+  Serial.print(F("\tzero_B:"));
+  Serial.print(latestSampleB.zeroCounts);
+  Serial.print(F("\tzero_saved_A:"));
+  Serial.print(savedA ? 1 : 0);
+  Serial.print(F("\tzero_saved_B:"));
+  Serial.println(savedB ? 1 : 0);
 
-  Serial.print(F("Current zero B voltage = "));
-  Serial.print(zeroVoltageB, 4);
-  Serial.println(F(" V"));
+  printLoadCellStatuses();
 }
 
 void stopOutputs(const __FlashStringHelper* reason) {
@@ -288,11 +367,12 @@ int clampManualPwm(int pwm) {
 }
 
 float clampForceLimit(float limitA) {
-  return constrain(absFloat(limitA), kZeroForceA, kMaxAllowedForceA);
+  return absFloat(limitA);
 }
 
 float clampForceTarget(float targetA, float limitA) {
-  return constrain(targetA, kZeroForceA, limitA);
+  (void)limitA;
+  return targetA < kZeroForceA ? kZeroForceA : targetA;
 }
 
 void setCommandPwm(int pwm) {
@@ -326,11 +406,9 @@ void setForceTargets(float targetA, float targetB) {
 void setForceLimits(float limitA, float limitB) {
   forceA.limitA = clampForceLimit(limitA);
   forceB.limitA = clampForceLimit(limitB);
-  forceA.targetPullA = clampForceTarget(forceA.targetPullA, forceA.limitA);
-  forceB.targetPullA = clampForceTarget(forceB.targetPullA, forceB.limitA);
   resetForceControllers();
 
-  Serial.print(F("Force limit A = "));
+  Serial.print(F("Force reference limit A = "));
   Serial.print(forceA.limitA, 3);
   Serial.print(F(" B = "));
   Serial.println(forceB.limitA, 3);
@@ -430,6 +508,11 @@ void handleCommandLine(char* command) {
     return;
   }
 
+  if (strcmp(command, "tare") == 0 || strcmp(command, "zero") == 0) {
+    tareLoadCells();
+    return;
+  }
+
   if (command[0] == '?') {
     printConfig();
     printHelp();
@@ -506,13 +589,13 @@ void pollSerialCommands() {
   }
 }
 
-int updateForceController(ForceController& controller, float pullCurrentA, float dtS) {
-  if (controller.targetPullA <= kMinimumActiveForceA && pullCurrentA <= kZeroForceReleaseDeadbandA) {
+int updateForceController(ForceController& controller, float measuredPullForce, float dtS) {
+  if (controller.targetPullA <= kMinimumActiveForceA && measuredPullForce <= kZeroForceReleaseDeadbandA) {
     resetForceController(controller);
     return kStoppedPwm;
   }
 
-  float errorA = controller.targetPullA - pullCurrentA;
+  float errorA = controller.targetPullA - measuredPullForce;
   float candidateIntegralPwm = controller.integralPwm + errorA * kKiPwmPerAS * dtS;
   float unclampedPwm = errorA * kKpPwmPerA + candidateIntegralPwm;
   int targetPwm = constrain(static_cast<int>(roundf(unclampedPwm)), -kMaxControlPwm, kMaxControlPwm);
@@ -528,7 +611,7 @@ int updateForceController(ForceController& controller, float pullCurrentA, float
   return controller.commandPullPwm;
 }
 
-void updateMotorOutputs(const CurrentSample& sampleA, const CurrentSample& sampleB, float dtS) {
+void updateMotorOutputs(const LoadCellSample& sampleA, const LoadCellSample& sampleB, float dtS) {
   if (!outputEnabled) {
     resetForceControllers();
     stopMotorDrivers();
@@ -547,8 +630,18 @@ void updateMotorOutputs(const CurrentSample& sampleA, const CurrentSample& sampl
     return;
   }
 
-  int pullPwmA = updateForceController(forceA, pullCurrentA(sampleA), dtS);
-  int pullPwmB = updateForceController(forceB, pullCurrentB(sampleB), dtS);
+  if ((forceA.targetPullA > kMinimumActiveForceA || outputPwmA != 0) && !sampleA.valid) {
+    stopOutputs(F("load cell A not ready"));
+    return;
+  }
+
+  if ((forceB.targetPullA > kMinimumActiveForceA || outputPwmB != 0) && !sampleB.valid) {
+    stopOutputs(F("load cell B not ready"));
+    return;
+  }
+
+  int pullPwmA = updateForceController(forceA, pullForceA(sampleA), dtS);
+  int pullPwmB = updateForceController(forceB, pullForceB(sampleB), dtS);
   applyMotorOutputs(kMotorAPullOutputSign * pullPwmA, kMotorBPullOutputSign * pullPwmB);
 }
 
@@ -560,7 +653,7 @@ bool forceBActive() {
   return runMode == RunMode::kForceControl && (forceB.targetPullA > kMinimumActiveForceA || outputPwmB != 0);
 }
 
-void printDashboardTelemetry(const CurrentSample& sampleA, const CurrentSample& sampleB) {
+void printDashboardTelemetry(const LoadCellSample& sampleA, const LoadCellSample& sampleB) {
   Serial.print(F("mode_id:3"));
 
   Serial.print(F("\trun_mode:"));
@@ -588,10 +681,10 @@ void printDashboardTelemetry(const CurrentSample& sampleA, const CurrentSample& 
   Serial.print(forceB.targetPullA, 3);
 
   Serial.print(F("\tpull_A:"));
-  Serial.print(pullCurrentA(sampleA), 3);
+  Serial.print(pullForceA(sampleA), 3);
 
   Serial.print(F("\tpull_B:"));
-  Serial.print(pullCurrentB(sampleB), 3);
+  Serial.print(pullForceB(sampleB), 3);
 
   Serial.print(F("\tpwm_A:"));
   Serial.print(outputPwmA);
@@ -599,13 +692,83 @@ void printDashboardTelemetry(const CurrentSample& sampleA, const CurrentSample& 
   Serial.print(F("\tpwm_B:"));
   Serial.print(outputPwmB);
 
-  Serial.print(F("\t"));
-  printCurrentSample('A', sampleA);
+  Serial.print(F("\traw_A:"));
+  Serial.print(rawForceA(sampleA), 3);
+  Serial.print(F("\tfiltered_A:"));
+  Serial.print(pullForceA(sampleA), 3);
+  Serial.print(F("\tabs_A:"));
+  Serial.print(absFloat(pullForceA(sampleA)), 3);
 
-  Serial.print(F("\t"));
-  printCurrentSample('B', sampleB);
+  Serial.print(F("\traw_B:"));
+  Serial.print(rawForceB(sampleB), 3);
+  Serial.print(F("\tfiltered_B:"));
+  Serial.print(pullForceB(sampleB), 3);
+  Serial.print(F("\tabs_B:"));
+  Serial.print(absFloat(pullForceB(sampleB)), 3);
+
+  Serial.print(F("\tload_ready_A:"));
+  Serial.print(sampleA.connected ? 1 : 0);
+  Serial.print(F("\tload_valid_A:"));
+  Serial.print(sampleA.valid ? 1 : 0);
+  Serial.print(F("\tload_raw_A:"));
+  Serial.print(sampleA.rawCounts);
+  Serial.print(F("\tload_delta_A:"));
+  Serial.print(sampleA.deltaCounts);
+  Serial.print(F("\tload_filtered_A:"));
+  Serial.print(sampleA.filteredCounts, 1);
+  Serial.print(F("\tload_zero_A:"));
+  Serial.print(sampleA.zeroCounts);
+  Serial.print(F("\tload_missed_A:"));
+  Serial.print(sampleA.missedSamples);
+  Serial.print(F("\tload_reconnect_A:"));
+  Serial.print(sampleA.reconnectCount);
+
+  Serial.print(F("\tload_ready_B:"));
+  Serial.print(sampleB.connected ? 1 : 0);
+  Serial.print(F("\tload_valid_B:"));
+  Serial.print(sampleB.valid ? 1 : 0);
+  Serial.print(F("\tload_raw_B:"));
+  Serial.print(sampleB.rawCounts);
+  Serial.print(F("\tload_delta_B:"));
+  Serial.print(sampleB.deltaCounts);
+  Serial.print(F("\tload_filtered_B:"));
+  Serial.print(sampleB.filteredCounts, 1);
+  Serial.print(F("\tload_zero_B:"));
+  Serial.print(sampleB.zeroCounts);
+  Serial.print(F("\tload_missed_B:"));
+  Serial.print(sampleB.missedSamples);
+  Serial.print(F("\tload_reconnect_B:"));
+  Serial.print(sampleB.reconnectCount);
+
+  Serial.print(F("\tcounts_per_force_A:"));
+  Serial.print(loadCellScaleA(), 3);
+  Serial.print(F("\tcounts_per_force_B:"));
+  Serial.print(loadCellScaleB(), 3);
 
   Serial.println();
+}
+
+void reconnectMissingLoadCells(uint32_t nowMs) {
+  if (nowMs - lastLoadCellReconnectMs < kLoadCellReconnectIntervalMs) {
+    return;
+  }
+  lastLoadCellReconnectMs = nowMs;
+
+  bool attempted = false;
+  if (!loadCellA.connected()) {
+    attempted = true;
+    loadCellA.reconnect();
+    latestSampleA = loadCellA.lastSample();
+  }
+  if (!loadCellB.connected()) {
+    attempted = true;
+    loadCellB.reconnect();
+    latestSampleB = loadCellB.lastSample();
+  }
+
+  if (attempted) {
+    printLoadCellStatuses();
+  }
 }
 
 }  // namespace
@@ -614,36 +777,43 @@ void setup() {
   Serial.begin(kSerialBaud);
   delay(kStartupDelayMs);
 
+  beginLoadCellCalibration();
+  loadCellA.setZeroCounts(loadCellZeroA());
+  loadCellB.setZeroCounts(loadCellZeroB());
+
   printHardwareSummary();
 
   motorA.begin();
   motorB.begin();
-  currentA.begin();
-  currentB.begin();
+  loadCellA.begin();
+  loadCellB.begin();
 
   delay(kPreCalibrationDelayMs);
-  calibrateCurrentZero();
+  printLoadCellStatuses();
   stopOutputs(F("boot"));
   setForceLimits(kDefaultForceLimitA, kDefaultForceLimitA);
   setForceTargets(kDefaultForceTargetA, kDefaultForceTargetA);
   printConfig();
   printHelp();
 
-  latestSampleA = currentA.readSample();
-  latestSampleB = currentB.readSample();
+  latestSampleA = loadCellA.readSample();
+  latestSampleB = loadCellB.readSample();
   lastControlMs = millis();
   lastTelemetryMs = millis();
+  lastLoadCellReconnectMs = millis();
 }
 
 void loop() {
   pollSerialCommands();
 
   uint32_t now = millis();
+  reconnectMissingLoadCells(now);
+
   if (now - lastControlMs >= kControlPeriodMs) {
     float dtS = (now - lastControlMs) / kMillisPerSecond;
     lastControlMs = now;
-    latestSampleA = currentA.readSample();
-    latestSampleB = currentB.readSample();
+    latestSampleA = loadCellA.readSample();
+    latestSampleB = loadCellB.readSample();
     updateMotorOutputs(latestSampleA, latestSampleB, dtS);
   }
 

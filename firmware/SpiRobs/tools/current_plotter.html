@@ -564,6 +564,11 @@
         <div class="status" id="status">Disconnected</div>
       </div>
       <div class="top-actions">
+        <select class="select" id="transportSelect" aria-label="Connection type">
+          <option value="wifi">Wi-Fi</option>
+          <option value="serial">USB serial</option>
+        </select>
+        <input class="select" id="wifiHostInput" value="spirobs.local" aria-label="ESP32 hostname or IP">
         <button class="button primary" id="connectButton" type="button">Connect</button>
         <button class="button" id="pauseButton" type="button" disabled>Pause</button>
         <button class="button" id="clearButton" type="button">Clear</button>
@@ -613,11 +618,11 @@
             <input class="input" id="forceBInput" type="number" disabled>
           </div>
           <div class="field">
-            <label for="forceLimitAInput">Limit A</label>
+            <label for="forceLimitAInput">Ref A</label>
             <input class="input" id="forceLimitAInput" type="number" disabled>
           </div>
           <div class="field">
-            <label for="forceLimitBInput">Limit B</label>
+            <label for="forceLimitBInput">Ref B</label>
             <input class="input" id="forceLimitBInput" type="number" disabled>
           </div>
           <button class="button start" id="startForceButton" type="button" disabled>Start</button>
@@ -645,21 +650,21 @@
           <div class="motor-head">
             <div>
               <h2 class="motor-title">Motor A</h2>
-              <div class="pinline" id="pinsA">PWM D25 / DIR D26 / sensor D34</div>
+              <div class="pinline" id="pinsA">PWM D32 / DIR D22 / SDA D25 / SCL D26</div>
             </div>
             <span class="badge" id="stateA">Stopped</span>
           </div>
           <div class="metrics">
             <div class="metric">
-              <div class="metric-label"><span>Force</span><span class="unit">A</span></div>
+              <div class="metric-label"><span>Force</span><span class="unit">FU</span></div>
               <div class="metric-value" id="filteredAValue">--</div>
             </div>
             <div class="metric">
-              <div class="metric-label"><span>Raw</span><span class="unit">A</span></div>
+              <div class="metric-label"><span>Raw</span><span class="unit">FU</span></div>
               <div class="metric-value" id="rawAValue">--</div>
             </div>
             <div class="metric">
-              <div class="metric-label"><span>Target</span><span class="unit">A</span></div>
+              <div class="metric-label"><span>Target</span><span class="unit">FU</span></div>
               <div class="metric-value" id="absAValue">--</div>
             </div>
             <div class="metric">
@@ -673,21 +678,21 @@
           <div class="motor-head">
             <div>
               <h2 class="motor-title">Motor B</h2>
-              <div class="pinline" id="pinsB">PWM D12 / DIR D14 / sensor D27</div>
+              <div class="pinline" id="pinsB">PWM D21 / DIR D19 / SDA D17 / SCL D18</div>
             </div>
             <span class="badge" id="stateB">Stopped</span>
           </div>
           <div class="metrics">
             <div class="metric">
-              <div class="metric-label"><span>Force</span><span class="unit">A</span></div>
+              <div class="metric-label"><span>Force</span><span class="unit">FU</span></div>
               <div class="metric-value" id="filteredBValue">--</div>
             </div>
             <div class="metric">
-              <div class="metric-label"><span>Raw</span><span class="unit">A</span></div>
+              <div class="metric-label"><span>Raw</span><span class="unit">FU</span></div>
               <div class="metric-value" id="rawBValue">--</div>
             </div>
             <div class="metric">
-              <div class="metric-label"><span>Target</span><span class="unit">A</span></div>
+              <div class="metric-label"><span>Target</span><span class="unit">FU</span></div>
               <div class="metric-value" id="absBValue">--</div>
             </div>
             <div class="metric">
@@ -698,9 +703,9 @@
         </article>
       </aside>
 
-      <section class="chart-panel" aria-label="Current chart">
+      <section class="chart-panel" aria-label="Force chart">
         <div class="chart-wrap">
-          <canvas id="chart" aria-label="Live current plot"></canvas>
+          <canvas id="chart" aria-label="Live force plot"></canvas>
         </div>
         <div class="footer">
           <div class="series-toggles" id="seriesToggles"></div>
@@ -731,8 +736,9 @@
 
     const FORCE_CONFIG = {
       defaultTargetA: 0.00,
-      defaultLimitA: 7.00,
-      maxAllowedForceA: 7.00,
+      defaultLimitA: 250.00,
+      maxAllowedForceA: 1000.00,
+      forceLimitsEnabled: false,
       targetStepA: 0.01,
       commandPrecision: 3,
       inputPrecision: 2,
@@ -741,7 +747,7 @@
 
     const SAMPLE_FORCE_PATH = {
       name: "packing reaching wrapping grasping",
-      units: "A",
+      units: "FU",
       steps: [
         { phase: "packing", type: "ramp", duration_s: 6.0, from_A: 0.00, from_B: 0.00, to_A: 2.00, to_B: 0.00 },
         { phase: "reaching", type: "ramp", duration_s: 6.0, from_A: 2.00, from_B: 0.00, to_A: 2.00, to_B: 4.00 },
@@ -751,12 +757,14 @@
     };
 
     const PIN_CONFIG = {
-      motorAPwmPin: 25,
-      motorADirPin: 26,
-      motorBPwmPin: 12,
-      motorBDirPin: 14,
-      sensorAPin: 34,
-      sensorBPin: 27,
+      motorAPwmPin: 32,
+      motorADirPin: 22,
+      motorBPwmPin: 21,
+      motorBDirPin: 19,
+      sensorASdaPin: 25,
+      sensorASclPin: 26,
+      sensorBSdaPin: 17,
+      sensorBSclPin: 18,
     };
 
     const CHART_CONFIG = {
@@ -786,6 +794,7 @@
 
     const state = {
       port: null,
+      socket: null,
       reader: null,
       writer: null,
       readPromise: null,
@@ -821,6 +830,8 @@
     const elements = {
       canvas: document.querySelector("#chart"),
       connectButton: document.querySelector("#connectButton"),
+      transportSelect: document.querySelector("#transportSelect"),
+      wifiHostInput: document.querySelector("#wifiHostInput"),
       pauseButton: document.querySelector("#pauseButton"),
       clearButton: document.querySelector("#clearButton"),
       startButton: document.querySelector("#startButton"),
@@ -875,6 +886,10 @@
       return Math.min(max, Math.max(min, fallback));
     }
 
+    function clampNonnegativeNumber(value) {
+      return Number.isFinite(value) ? Math.max(0, value) : 0;
+    }
+
     function formatValue(value) {
       return Number.isFinite(value) ? value.toFixed(3) : "--";
     }
@@ -884,8 +899,8 @@
     }
 
     function updatePinLabels() {
-      elements.pinsA.textContent = `PWM D${PIN_CONFIG.motorAPwmPin} / DIR D${PIN_CONFIG.motorADirPin} / sensor D${PIN_CONFIG.sensorAPin}`;
-      elements.pinsB.textContent = `PWM D${PIN_CONFIG.motorBPwmPin} / DIR D${PIN_CONFIG.motorBDirPin} / sensor D${PIN_CONFIG.sensorBPin}`;
+      elements.pinsA.textContent = `PWM D${PIN_CONFIG.motorAPwmPin} / DIR D${PIN_CONFIG.motorADirPin} / SDA D${PIN_CONFIG.sensorASdaPin} / SCL D${PIN_CONFIG.sensorASclPin}`;
+      elements.pinsB.textContent = `PWM D${PIN_CONFIG.motorBPwmPin} / DIR D${PIN_CONFIG.motorBDirPin} / SDA D${PIN_CONFIG.sensorBSdaPin} / SCL D${PIN_CONFIG.sensorBSclPin}`;
     }
 
     function applyMotorConfigToInputs(resetValues = false) {
@@ -906,13 +921,13 @@
     function applyForceConfigToInputs(resetValues = false) {
       for (const input of [elements.forceAInput, elements.forceBInput]) {
         input.min = "0";
-        input.max = String(FORCE_CONFIG.maxAllowedForceA);
+        input.removeAttribute("max");
         input.step = String(FORCE_CONFIG.targetStepA);
       }
 
       for (const input of [elements.forceLimitAInput, elements.forceLimitBInput]) {
         input.min = "0";
-        input.max = String(FORCE_CONFIG.maxAllowedForceA);
+        input.removeAttribute("max");
         input.step = String(FORCE_CONFIG.targetStepA);
       }
 
@@ -924,10 +939,10 @@
         return;
       }
 
-      const limitA = clampNumber(Number.parseFloat(elements.forceLimitAInput.value), 0, FORCE_CONFIG.maxAllowedForceA);
-      const limitB = clampNumber(Number.parseFloat(elements.forceLimitBInput.value), 0, FORCE_CONFIG.maxAllowedForceA);
-      const targetA = clampNumber(Number.parseFloat(elements.forceAInput.value), 0, limitA);
-      const targetB = clampNumber(Number.parseFloat(elements.forceBInput.value), 0, limitB);
+      const limitA = clampNonnegativeNumber(Number.parseFloat(elements.forceLimitAInput.value));
+      const limitB = clampNonnegativeNumber(Number.parseFloat(elements.forceLimitBInput.value));
+      const targetA = clampNonnegativeNumber(Number.parseFloat(elements.forceAInput.value));
+      const targetB = clampNonnegativeNumber(Number.parseFloat(elements.forceBInput.value));
       elements.forceLimitAInput.value = limitA.toFixed(FORCE_CONFIG.inputPrecision);
       elements.forceLimitBInput.value = limitB.toFixed(FORCE_CONFIG.inputPrecision);
       elements.forceAInput.value = targetA.toFixed(FORCE_CONFIG.inputPrecision);
@@ -1002,6 +1017,9 @@
       if (Number.isFinite(fields.max_force_A)) {
         FORCE_CONFIG.maxAllowedForceA = fields.max_force_A;
       }
+      if (Number.isFinite(fields.force_limits_enabled)) {
+        FORCE_CONFIG.forceLimitsEnabled = fields.force_limits_enabled === 1;
+      }
       if (Number.isFinite(fields.default_limit_A)) {
         FORCE_CONFIG.defaultLimitA = fields.default_limit_A;
       }
@@ -1023,17 +1041,27 @@
       if (Number.isFinite(fields.motor_B_dir_pin)) {
         PIN_CONFIG.motorBDirPin = Math.round(fields.motor_B_dir_pin);
       }
-      if (Number.isFinite(fields.sensor_A_pin)) {
-        PIN_CONFIG.sensorAPin = Math.round(fields.sensor_A_pin);
+      if (Number.isFinite(fields.sensor_A_sda_pin)) {
+        PIN_CONFIG.sensorASdaPin = Math.round(fields.sensor_A_sda_pin);
+      } else if (Number.isFinite(fields.sensor_A_pin)) {
+        PIN_CONFIG.sensorASdaPin = Math.round(fields.sensor_A_pin);
       }
-      if (Number.isFinite(fields.sensor_B_pin)) {
-        PIN_CONFIG.sensorBPin = Math.round(fields.sensor_B_pin);
+      if (Number.isFinite(fields.sensor_A_scl_pin)) {
+        PIN_CONFIG.sensorASclPin = Math.round(fields.sensor_A_scl_pin);
+      }
+      if (Number.isFinite(fields.sensor_B_sda_pin)) {
+        PIN_CONFIG.sensorBSdaPin = Math.round(fields.sensor_B_sda_pin);
+      } else if (Number.isFinite(fields.sensor_B_pin)) {
+        PIN_CONFIG.sensorBSdaPin = Math.round(fields.sensor_B_pin);
+      }
+      if (Number.isFinite(fields.sensor_B_scl_pin)) {
+        PIN_CONFIG.sensorBSclPin = Math.round(fields.sensor_B_scl_pin);
       }
 
       applyMotorConfigToInputs(false);
       applyForceConfigToInputs(false);
       updatePinLabels();
-      setStatus(`Firmware config loaded: max PWM ${MOTOR_CONFIG.maxPwm}, max force ${FORCE_CONFIG.maxAllowedForceA.toFixed(FORCE_CONFIG.inputPrecision)} A`);
+      setStatus(`Firmware config loaded: max PWM ${MOTOR_CONFIG.maxPwm}, force target cap ${FORCE_CONFIG.forceLimitsEnabled ? FORCE_CONFIG.maxAllowedForceA.toFixed(FORCE_CONFIG.inputPrecision) : "off"} FU`);
     }
 
     function setControlInputsEnabled(enabled) {
@@ -1081,6 +1109,10 @@
     }
 
     async function sendCommand(command) {
+      if (state.socket?.readyState === WebSocket.OPEN) {
+        state.socket.send(command);
+        return;
+      }
       if (!state.port?.writable) {
         setStatus("Serial is not connected.");
         return;
@@ -1141,10 +1173,10 @@
     }
 
     function currentForceSettings() {
-      const limitA = clampNumber(Number.parseFloat(elements.forceLimitAInput.value), 0, FORCE_CONFIG.maxAllowedForceA);
-      const limitB = clampNumber(Number.parseFloat(elements.forceLimitBInput.value), 0, FORCE_CONFIG.maxAllowedForceA);
-      const targetA = clampNumber(Number.parseFloat(elements.forceAInput.value), 0, limitA);
-      const targetB = clampNumber(Number.parseFloat(elements.forceBInput.value), 0, limitB);
+      const limitA = clampNonnegativeNumber(Number.parseFloat(elements.forceLimitAInput.value));
+      const limitB = clampNonnegativeNumber(Number.parseFloat(elements.forceLimitBInput.value));
+      const targetA = clampNonnegativeNumber(Number.parseFloat(elements.forceAInput.value));
+      const targetB = clampNonnegativeNumber(Number.parseFloat(elements.forceBInput.value));
 
       elements.forceLimitAInput.value = limitA.toFixed(FORCE_CONFIG.inputPrecision);
       elements.forceLimitBInput.value = limitB.toFixed(FORCE_CONFIG.inputPrecision);
@@ -1155,10 +1187,8 @@
     }
 
     async function sendForceTargets(targetA, targetB, updateInputs = true) {
-      const limitA = clampNumber(Number.parseFloat(elements.forceLimitAInput.value), 0, FORCE_CONFIG.maxAllowedForceA);
-      const limitB = clampNumber(Number.parseFloat(elements.forceLimitBInput.value), 0, FORCE_CONFIG.maxAllowedForceA);
-      const clampedA = clampNumber(targetA, 0, limitA);
-      const clampedB = clampNumber(targetB, 0, limitB);
+      const clampedA = clampNonnegativeNumber(targetA);
+      const clampedB = clampNonnegativeNumber(targetB);
       if (updateInputs) {
         elements.forceAInput.value = clampedA.toFixed(FORCE_CONFIG.inputPrecision);
         elements.forceBInput.value = clampedB.toFixed(FORCE_CONFIG.inputPrecision);
@@ -1173,7 +1203,7 @@
       await sendCommand("mode force");
       await sendCommand(`limit ${settings.limitA.toFixed(FORCE_CONFIG.commandPrecision)} ${settings.limitB.toFixed(FORCE_CONFIG.commandPrecision)}`);
       await sendForceTargets(settings.targetA, settings.targetB, false);
-      setStatus(`Force settings sent: A ${settings.targetA.toFixed(FORCE_CONFIG.inputPrecision)} A, B ${settings.targetB.toFixed(FORCE_CONFIG.inputPrecision)} A`);
+      setStatus(`Force settings sent: A ${settings.targetA.toFixed(FORCE_CONFIG.inputPrecision)} FU, B ${settings.targetB.toFixed(FORCE_CONFIG.inputPrecision)} FU`);
     }
 
     async function startForceControl() {
@@ -1579,7 +1609,7 @@
         state.pathLastTargetA = target.targetA;
         state.pathLastTargetB = target.targetB;
         await sendForceTargets(target.targetA, target.targetB, true);
-        setPathStatus(`Path A ${target.targetA.toFixed(FORCE_CONFIG.inputPrecision)} A, B ${target.targetB.toFixed(FORCE_CONFIG.inputPrecision)} A`);
+        setPathStatus(`Path A ${target.targetA.toFixed(FORCE_CONFIG.inputPrecision)} FU, B ${target.targetB.toFixed(FORCE_CONFIG.inputPrecision)} FU`);
       } catch (error) {
         state.pathPlaying = false;
         state.pathPaused = false;
@@ -1698,6 +1728,10 @@
     }
 
     async function connect() {
+      if (elements.transportSelect.value === "wifi") {
+        await connectWifi();
+        return;
+      }
       if (!("serial" in navigator)) {
         setStatus("Web Serial is not available in this browser.");
         return;
@@ -1749,6 +1783,50 @@
       }
     }
 
+    async function connectWifi() {
+      if (state.connecting) return;
+      if (state.connected || state.disconnecting) await disconnect();
+      const host = elements.wifiHostInput.value.trim() || "spirobs.local";
+      state.connecting = true;
+      elements.connectButton.disabled = true;
+      setStatus(`Connecting to ${host}...`);
+
+      try {
+        const socket = new WebSocket(`ws://${host}:81/`);
+        state.socket = socket;
+        await new Promise((resolve, reject) => {
+          const timer = setTimeout(() => reject(new Error("connection timed out")), 6000);
+          socket.addEventListener("open", () => { clearTimeout(timer); resolve(); }, { once: true });
+          socket.addEventListener("error", () => { clearTimeout(timer); reject(new Error("WebSocket failed")); }, { once: true });
+        });
+        socket.addEventListener("message", (event) => handleText(`${event.data}\n`));
+        socket.addEventListener("close", () => {
+          if (state.socket === socket && !state.disconnecting) {
+            state.socket = null;
+            setDisconnectedUi("Wi-Fi connection ended");
+          }
+        });
+        state.connected = true;
+        state.connecting = false;
+        state.disconnecting = false;
+        elements.connectButton.textContent = "Disconnect";
+        elements.connectButton.classList.remove("primary");
+        elements.connectButton.disabled = false;
+        elements.pauseButton.disabled = false;
+        setControlInputsEnabled(true);
+        setStatus(`Connected to ${host}`);
+        startHeartbeat();
+        await sendCommand("stop");
+        await sendCommand("?");
+        await applyMotorSettings();
+      } catch (error) {
+        state.socket?.close();
+        state.socket = null;
+        state.connecting = false;
+        setDisconnectedUi(`Wi-Fi connect failed: ${error.message}`);
+      }
+    }
+
     async function disconnect() {
       if (state.disconnecting) {
         return;
@@ -1765,7 +1843,7 @@
       setStatus("Disconnecting...");
 
       try {
-        if (port?.writable) {
+        if (port?.writable || state.socket?.readyState === WebSocket.OPEN) {
           await sendCommand("stop");
         }
       } catch (error) {
@@ -1773,6 +1851,10 @@
       }
 
       try {
+        if (state.socket) {
+          state.socket.close();
+          state.socket = null;
+        }
         if (state.reader) {
           await state.reader.cancel();
         }
@@ -2015,7 +2097,7 @@
       ctx.font = "15px Inter, system-ui, sans-serif";
       ctx.textAlign = "center";
       ctx.textBaseline = "middle";
-      ctx.fillText("Waiting for current samples", width / 2, height / 2);
+      ctx.fillText("Waiting for force samples", width / 2, height / 2);
       ctx.textAlign = "left";
     }
 

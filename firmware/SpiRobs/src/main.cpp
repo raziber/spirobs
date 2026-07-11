@@ -1,4 +1,5 @@
 #include <Arduino.h>
+#include "NetworkConsole.h"
 
 #if defined(SPIROBS_MODE_CONSTANT_FORCE)
 #include "modes/ConstantForceMode.h"
@@ -15,8 +16,11 @@
 
 void setup() {
   SPIROBS_ACTIVE_MODE::setup();
+  spirobs::networkConsole().begin("spirobs");
 }
 
 void loop() {
+  spirobs::networkConsole().loop();
   SPIROBS_ACTIVE_MODE::loop();
+  spirobs::networkConsole().loop();
 }

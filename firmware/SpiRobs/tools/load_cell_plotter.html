@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>SpiRobs Load Cell Plotter</title>
+  <title>SpiRobs Dual Load Cell Plotter</title>
   <style>
     :root {
       color-scheme: light;
@@ -301,6 +301,20 @@
       width: 100%;
     }
 
+    .calibration-actions {
+      display: grid;
+      gap: 8px;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      margin-top: 8px;
+    }
+
+    .hint {
+      color: var(--muted);
+      font-size: 12px;
+      line-height: 1.45;
+      margin: 0 0 9px;
+    }
+
     @media (max-width: 860px) {
       .main {
         grid-template-columns: 1fr;
@@ -339,16 +353,21 @@
   <div class="app">
     <header class="topbar">
       <div class="topline">
-        <h1>SpiRobs Load Cell Plotter <span class="version" id="versionLabel"></span></h1>
+        <h1>SpiRobs Dual Load Cell Plotter <span class="version" id="versionLabel"></span></h1>
         <div class="status" aria-live="polite">
           <span class="dot" id="statusDot"></span>
           <span id="statusText">Disconnected</span>
         </div>
       </div>
       <div class="controls">
+        <select class="button" id="transportSelect" aria-label="Connection type">
+          <option value="wifi">Wi-Fi</option>
+          <option value="serial">USB serial</option>
+        </select>
+        <input class="button" id="wifiHostInput" value="spirobs.local" aria-label="ESP32 hostname or IP">
         <button class="button primary" id="connectButton" type="button">Connect</button>
         <button class="button" id="disconnectButton" type="button" disabled>Disconnect</button>
-        <button class="button" id="tareButton" type="button" disabled>Tare</button>
+        <button class="button" id="tareButton" type="button" disabled>Set zero</button>
         <button class="button" id="clearButton" type="button">Clear</button>
         <button class="button" id="exportButton" type="button" disabled>Export CSV</button>
       </div>
@@ -367,27 +386,31 @@
 
       <aside class="side" aria-label="Load cell readouts">
         <article class="metric" id="touchMetric" data-touch="idle">
-          <div class="metric-label">Touch</div>
+          <div class="metric-label">Touch A</div>
           <div class="metric-value" id="touchValue">idle</div>
         </article>
         <article class="metric">
-          <div class="metric-label">Touch signal / threshold</div>
+          <div class="metric-label">Touch signal A / threshold</div>
           <div class="metric-value small" id="spikeValue">--</div>
         </article>
         <article class="metric">
-          <div class="metric-label">Filtered delta</div>
+          <div class="metric-label">Filtered delta A / B</div>
           <div class="metric-value" id="filteredValue">--</div>
         </article>
         <article class="metric">
-          <div class="metric-label">Raw delta</div>
+          <div class="metric-label">Calibrated force A / B</div>
+          <div class="metric-value" id="forceValue">--</div>
+        </article>
+        <article class="metric">
+          <div class="metric-label">Raw delta A / B</div>
           <div class="metric-value" id="deltaValue">--</div>
         </article>
         <article class="metric">
-          <div class="metric-label">Raw ADC</div>
+          <div class="metric-label">Raw ADC A / B</div>
           <div class="metric-value small" id="rawValue">--</div>
         </article>
         <article class="metric">
-          <div class="metric-label">Zero</div>
+          <div class="metric-label">Zero A / B</div>
           <div class="metric-value small" id="zeroValue">--</div>
         </article>
 
@@ -405,15 +428,29 @@
         </section>
 
         <section class="side-panel">
+          <h2>Calibration</h2>
+          <p class="hint">First relax the mechanism and click Set zero. Then apply a known force to one cell, enter that force in your chosen units, and calibrate that cell. Repeat for the other cell using the same units.</p>
+          <input class="number-input" id="referenceForceInput" type="number" min="0.0001" step="any" value="1" disabled aria-label="Known reference force">
+          <div class="calibration-actions">
+            <button class="button" id="calibrateAButton" type="button" disabled>Calibrate A</button>
+            <button class="button" id="calibrateBButton" type="button" disabled>Calibrate B</button>
+          </div>
+          <div class="kv" style="margin-top: 10px">
+            <div class="kv-row"><span>Counts / force A</span><strong id="scaleAValue">--</strong></div>
+            <div class="kv-row"><span>Counts / force B</span><strong id="scaleBValue">--</strong></div>
+          </div>
+        </section>
+
+        <section class="side-panel">
           <h2>Link</h2>
           <div class="kv">
             <div class="kv-row"><span>Firmware</span><strong id="modeValue">--</strong></div>
             <div class="kv-row"><span>I2C</span><strong id="i2cValue">--</strong></div>
-            <div class="kv-row"><span>Pins</span><strong id="pinValue">--</strong></div>
-            <div class="kv-row"><span>Ready</span><strong id="readyValue">--</strong></div>
+            <div class="kv-row"><span>Pins A/B</span><strong id="pinValue">--</strong></div>
+            <div class="kv-row"><span>Ready A/B</span><strong id="readyValue">--</strong></div>
             <div class="kv-row"><span>Sample dt</span><strong id="dtValue">--</strong></div>
-            <div class="kv-row"><span>Missed</span><strong id="missedValue">--</strong></div>
-            <div class="kv-row"><span>Reconnects</span><strong id="reconnectValue">--</strong></div>
+            <div class="kv-row"><span>Missed A/B</span><strong id="missedValue">--</strong></div>
+            <div class="kv-row"><span>Reconnects A/B</span><strong id="reconnectValue">--</strong></div>
           </div>
         </section>
       </aside>
@@ -423,13 +460,16 @@
   <script>
     const MAX_WINDOW_MS = 30000;
     const BAUD_RATE = 230400;
-    const APP_VERSION = "touch-v6";
+    const APP_VERSION = "calibration-v1";
     const DRAW_INTERVAL_MS = 33;
     const READOUT_INTERVAL_MS = 80;
     const SERIES = [
-      { key: "load_filtered", label: "Filtered", color: "#12805c", enabled: true },
-      { key: "load_delta", label: "Delta", color: "#1267a8", enabled: true },
-      { key: "load_raw", label: "Raw ADC", color: "#8b5cf6", enabled: false },
+      { key: "load_filtered_A", label: "Filtered A", color: "#12805c", enabled: true },
+      { key: "load_filtered_B", label: "Filtered B", color: "#0f766e", enabled: true },
+      { key: "load_delta_A", label: "Delta A", color: "#1267a8", enabled: true },
+      { key: "load_delta_B", label: "Delta B", color: "#b55f00", enabled: true },
+      { key: "load_raw_A", label: "Raw ADC A", color: "#8b5cf6", enabled: false },
+      { key: "load_raw_B", label: "Raw ADC B", color: "#b3261e", enabled: false },
     ];
 
     const elements = {
@@ -442,6 +482,7 @@
       clearButton: document.querySelector("#clearButton"),
       exportButton: document.querySelector("#exportButton"),
       filteredValue: document.querySelector("#filteredValue"),
+      forceValue: document.querySelector("#forceValue"),
       deltaValue: document.querySelector("#deltaValue"),
       rawValue: document.querySelector("#rawValue"),
       zeroValue: document.querySelector("#zeroValue"),
@@ -460,10 +501,18 @@
       seriesList: document.querySelector("#seriesList"),
       touchThresholdInput: document.querySelector("#touchThresholdInput"),
       applyThresholdButton: document.querySelector("#applyThresholdButton"),
+      referenceForceInput: document.querySelector("#referenceForceInput"),
+      calibrateAButton: document.querySelector("#calibrateAButton"),
+      calibrateBButton: document.querySelector("#calibrateBButton"),
+      scaleAValue: document.querySelector("#scaleAValue"),
+      scaleBValue: document.querySelector("#scaleBValue"),
+      transportSelect: document.querySelector("#transportSelect"),
+      wifiHostInput: document.querySelector("#wifiHostInput"),
     };
 
     const state = {
       port: null,
+      socket: null,
       readLoopRunning: false,
       disconnecting: false,
       reader: null,
@@ -489,12 +538,43 @@
       return Number.isFinite(value) ? value.toLocaleString(undefined, { maximumFractionDigits: digits }) : "--";
     }
 
+    function latestNumber(...keys) {
+      for (const key of keys) {
+        const value = state.latest[key];
+        if (Number.isFinite(value)) {
+          return value;
+        }
+      }
+      return NaN;
+    }
+
+    function formatPair(valueA, valueB, digits = 1) {
+      return `${formatNumber(valueA, digits)} / ${formatNumber(valueB, digits)}`;
+    }
+
+    function formatReady(value) {
+      return value === 1 ? "yes" : value === 0 ? "no" : "--";
+    }
+
+    function loadCellFailureText(sensorLabel, reason) {
+      if (reason === "no_ack") {
+        return `Load cell ${sensorLabel}: no I2C ACK`;
+      }
+      if (reason === "init_failed") {
+        return `Load cell ${sensorLabel}: init failed`;
+      }
+      return `Load cell ${sensorLabel} not detected`;
+    }
+
     function setUiConnected(connected) {
       elements.connectButton.disabled = connected;
       elements.disconnectButton.disabled = !connected;
       elements.tareButton.disabled = !connected;
       elements.touchThresholdInput.disabled = !connected;
       elements.applyThresholdButton.disabled = !connected;
+      elements.referenceForceInput.disabled = !connected;
+      elements.calibrateAButton.disabled = !connected;
+      elements.calibrateBButton.disabled = !connected;
     }
 
     function createSeriesControls() {
@@ -564,6 +644,22 @@
     }
 
     function handleFields(fields) {
+      if (Number.isFinite(fields.load_raw) && !Number.isFinite(fields.load_raw_A)) {
+        fields.load_raw_A = fields.load_raw;
+      }
+      if (Number.isFinite(fields.load_delta) && !Number.isFinite(fields.load_delta_A)) {
+        fields.load_delta_A = fields.load_delta;
+      }
+      if (Number.isFinite(fields.load_filtered) && !Number.isFinite(fields.load_filtered_A)) {
+        fields.load_filtered_A = fields.load_filtered;
+      }
+      if (Number.isFinite(fields.zero_raw) && !Number.isFinite(fields.zero_A)) {
+        fields.zero_A = fields.zero_raw;
+      }
+      if (Number.isFinite(fields.ready) && !Number.isFinite(fields.load_ready_A)) {
+        fields.load_ready_A = fields.ready;
+      }
+
       if (Number.isFinite(fields.mode_id)) {
         state.latest.mode_id = fields.mode_id;
       }
@@ -579,11 +675,29 @@
       if (Number.isFinite(fields.scl_pin)) {
         state.config.scl_pin = fields.scl_pin;
       }
+      if (Number.isFinite(fields.sensor_A_sda_pin)) {
+        state.config.sensor_A_sda_pin = fields.sensor_A_sda_pin;
+      }
+      if (Number.isFinite(fields.sensor_A_scl_pin)) {
+        state.config.sensor_A_scl_pin = fields.sensor_A_scl_pin;
+      }
+      if (Number.isFinite(fields.sensor_B_sda_pin)) {
+        state.config.sensor_B_sda_pin = fields.sensor_B_sda_pin;
+      }
+      if (Number.isFinite(fields.sensor_B_scl_pin)) {
+        state.config.sensor_B_scl_pin = fields.sensor_B_scl_pin;
+      }
       if (Number.isFinite(fields.touch_threshold)) {
         state.config.touch_threshold = fields.touch_threshold;
         if (document.activeElement !== elements.touchThresholdInput) {
           elements.touchThresholdInput.value = Math.round(fields.touch_threshold);
         }
+      }
+      if (Number.isFinite(fields.counts_per_force_A)) {
+        state.config.counts_per_force_A = fields.counts_per_force_A;
+      }
+      if (Number.isFinite(fields.counts_per_force_B)) {
+        state.config.counts_per_force_B = fields.counts_per_force_B;
       }
 
       Object.assign(state.latest, fields);
@@ -615,9 +729,19 @@
         setStatus("Touch threshold updated", "connected");
       } else if (fields.touch_threshold_status === 0) {
         setStatus("Touch threshold rejected", "error");
+      } else if (fields.calibration_status === 1) {
+        setStatus(`Load cell ${fields.sensor} calibrated`, "connected");
+      } else if (fields.calibration_status === 0) {
+        setStatus(`Calibration failed: ${String(fields.reason || "unknown").replaceAll("_", " ")}`, "error");
+      } else if (fields.load_cell_A_status === 0) {
+        setStatus(loadCellFailureText("A", fields.reason), "error");
+      } else if (fields.load_cell_B_status === 0) {
+        setStatus(loadCellFailureText("B", fields.reason), "error");
       } else if (fields.load_cell_status === 0) {
-        setStatus("Load cell not detected", "error");
-      } else if (fields.load_cell_status === 1 || fields.ready === 1) {
+        setStatus(loadCellFailureText("A", fields.reason), "error");
+      } else if (fields.load_cell_A_status === 1 || fields.load_cell_B_status === 1 ||
+          fields.load_cell_status === 1 || fields.ready === 1 || fields.load_ready_A === 1 ||
+          fields.load_ready_B === 1) {
         setStatus("Streaming", "connected");
       } else if (fields.tare_status === 1) {
         setStatus("Tare set", "connected");
@@ -629,27 +753,49 @@
     function updateReadouts() {
       const latest = state.latest;
       const touchActive = latest.touch === 1;
+      const filteredA = latestNumber("load_filtered_A", "load_filtered");
+      const filteredB = latestNumber("load_filtered_B");
+      const forceA = latestNumber("force_A");
+      const forceB = latestNumber("force_B");
+      const deltaA = latestNumber("load_delta_A", "load_delta");
+      const deltaB = latestNumber("load_delta_B");
+      const rawA = latestNumber("load_raw_A", "load_raw");
+      const rawB = latestNumber("load_raw_B");
+      const zeroA = latestNumber("zero_A", "zero_raw");
+      const zeroB = latestNumber("zero_B");
+      const readyA = latestNumber("load_ready_A", "ready");
+      const readyB = latestNumber("load_ready_B");
+      const missedA = latestNumber("missed_A", "missed_samples");
+      const missedB = latestNumber("missed_B");
+      const reconnectA = latestNumber("reconnect_A", "reconnect_count");
+      const reconnectB = latestNumber("reconnect_B");
       elements.touchMetric.dataset.touch = touchActive ? "active" : "idle";
       elements.touchValue.textContent = touchActive ? "touch" : "idle";
       elements.spikeValue.textContent = Number.isFinite(latest.touch_signal) && Number.isFinite(latest.touch_threshold)
         ? `${formatNumber(latest.touch_signal, 0)} / ${formatNumber(latest.touch_threshold, 0)}`
         : "--";
-      elements.filteredValue.textContent = formatNumber(latest.load_filtered, 1);
-      elements.deltaValue.textContent = formatNumber(latest.load_delta, 0);
-      elements.rawValue.textContent = formatNumber(latest.load_raw, 0);
-      elements.zeroValue.textContent = formatNumber(latest.zero_raw, 0);
+      elements.filteredValue.textContent = formatPair(filteredA, filteredB, 1);
+      elements.forceValue.textContent = formatPair(forceA, forceB, 3);
+      elements.deltaValue.textContent = formatPair(deltaA, deltaB, 0);
+      elements.rawValue.textContent = formatPair(rawA, rawB, 0);
+      elements.zeroValue.textContent = formatPair(zeroA, zeroB, 0);
       elements.modeValue.textContent = Number.isFinite(latest.mode_id) ? `mode ${latest.mode_id}` : "--";
       elements.i2cValue.textContent = Number.isFinite(latest.i2c_addr) ? `0x${Math.round(latest.i2c_addr).toString(16).padStart(2, "0")}` : "--";
-      elements.pinValue.textContent = Number.isFinite(state.config.sda_pin) && Number.isFinite(state.config.scl_pin)
-        ? `SDA ${state.config.sda_pin} / SCL ${state.config.scl_pin}`
+      const sensorASda = Number.isFinite(state.config.sensor_A_sda_pin) ? state.config.sensor_A_sda_pin : state.config.sda_pin;
+      const sensorAScl = Number.isFinite(state.config.sensor_A_scl_pin) ? state.config.sensor_A_scl_pin : state.config.scl_pin;
+      elements.pinValue.textContent = Number.isFinite(sensorASda) && Number.isFinite(sensorAScl) &&
+          Number.isFinite(state.config.sensor_B_sda_pin) && Number.isFinite(state.config.sensor_B_scl_pin)
+        ? `A ${sensorASda}/${sensorAScl} / B ${state.config.sensor_B_sda_pin}/${state.config.sensor_B_scl_pin}`
         : "--";
-      elements.readyValue.textContent = latest.ready === 1 ? "yes" : latest.ready === 0 ? "no" : "--";
+      elements.readyValue.textContent = `${formatReady(readyA)} / ${formatReady(readyB)}`;
       elements.dtValue.textContent = Number.isFinite(latest.dt_ms) ? `${formatNumber(latest.dt_ms, 0)} ms` : "--";
-      elements.missedValue.textContent = formatNumber(latest.missed_samples, 0);
-      elements.reconnectValue.textContent = formatNumber(latest.reconnect_count, 0);
+      elements.missedValue.textContent = formatPair(missedA, missedB, 0);
+      elements.reconnectValue.textContent = formatPair(reconnectA, reconnectB, 0);
+      elements.scaleAValue.textContent = formatNumber(state.config.counts_per_force_A, 3);
+      elements.scaleBValue.textContent = formatNumber(state.config.counts_per_force_B, 3);
       const touchCount = Number.isFinite(latest.touch_count) ? latest.touch_count : 0;
       const armedText = latest.touch_armed === 0 ? "cooldown" : "armed";
-      elements.plotMeta.textContent = `${state.samples.length} samples / ${touchCount} touches / ${armedText}`;
+      elements.plotMeta.textContent = `${state.samples.length} samples / A ${touchCount} touches / ${armedText}`;
     }
 
     function getPlotBounds() {
@@ -726,7 +872,7 @@
         }
 
         ctx.strokeStyle = series.color;
-        ctx.lineWidth = series.key === "load_filtered" ? 2.4 : 1.8;
+        ctx.lineWidth = series.key.startsWith("load_filtered") ? 2.4 : 1.8;
         ctx.beginPath();
 
         let hasPoint = false;
@@ -787,9 +933,9 @@
           ctx.lineTo(x, plotBottom);
           ctx.stroke();
 
-          const markerValue = Number.isFinite(sample.load_filtered)
-            ? sample.load_filtered
-            : sample.load_delta;
+          const markerValue = Number.isFinite(sample.load_filtered_A)
+            ? sample.load_filtered_A
+            : sample.load_delta_A;
           if (Number.isFinite(markerValue)) {
             const unclampedY = plotBottom - ((markerValue - bounds.min) / (bounds.max - bounds.min)) * plotHeight;
             const y = Math.max(plotTop + 5, Math.min(plotBottom - 5, unclampedY));
@@ -830,6 +976,10 @@
     }
 
     async function sendCommand(command) {
+      if (state.socket?.readyState === WebSocket.OPEN) {
+        state.socket.send(command);
+        return;
+      }
       if (!state.port?.writable) {
         return;
       }
@@ -848,6 +998,16 @@
         return;
       }
       await sendCommand(`threshold ${threshold}`);
+    }
+
+    async function calibrateSensor(sensorId) {
+      const referenceForce = Number.parseFloat(elements.referenceForceInput.value);
+      if (!Number.isFinite(referenceForce) || referenceForce <= 0) {
+        setStatus("Known force must be greater than zero", "error");
+        return;
+      }
+      setStatus(`Measuring load cell ${sensorId}...`, "idle");
+      await sendCommand(`calibrate ${sensorId} ${referenceForce}`);
     }
 
     async function readSerial() {
@@ -892,6 +1052,10 @@
     }
 
     async function connectSerial() {
+      if (elements.transportSelect.value === "wifi") {
+        connectWifi();
+        return;
+      }
       if (!("serial" in navigator)) {
         setStatus("Web Serial unavailable", "error");
         return;
@@ -910,9 +1074,41 @@
       }
     }
 
+    function connectWifi() {
+      const host = elements.wifiHostInput.value.trim() || "spirobs.local";
+      state.disconnecting = false;
+      setStatus(`Connecting to ${host}...`);
+      const socket = new WebSocket(`ws://${host}:81/`);
+      state.socket = socket;
+      socket.addEventListener("open", () => {
+        setUiConnected(true);
+        setStatus(`Connected to ${host}`, "connected");
+        sendCommand("?");
+      });
+      socket.addEventListener("message", (event) => {
+        String(event.data).split(/\r?\n/).forEach((line) => line && handleLine(line));
+        state.needsDraw = true;
+      });
+      socket.addEventListener("error", () => setStatus(`Wi-Fi connection to ${host} failed`, "error"));
+      socket.addEventListener("close", () => {
+        if (state.socket === socket) {
+          state.socket = null;
+          setUiConnected(false);
+          if (!state.disconnecting) setStatus("Wi-Fi disconnected", "error");
+        }
+      });
+    }
+
     async function disconnectSerial() {
       state.disconnecting = true;
       setUiConnected(false);
+      if (state.socket) {
+        state.socket.close();
+        state.socket = null;
+        state.disconnecting = false;
+        setStatus("Disconnected");
+        return;
+      }
       try {
         if (state.reader) {
           await state.reader.cancel();
@@ -944,27 +1140,31 @@
     }
 
     function exportCsv() {
-      const rows = [["ms", "load_raw", "zero_raw", "load_delta", "load_filtered", "load_diff", "load_spike", "load_impulse", "touch_signal", "touch_threshold", "touch_armed", "touch", "touch_event", "touch_count", "missed_samples", "reconnect_count", "ready"]];
+      const rows = [["ms", "load_raw_A", "zero_A", "load_delta_A", "load_filtered_A", "load_raw_B", "zero_B", "load_delta_B", "load_filtered_B", "touch_signal_A", "touch_threshold_A", "touch_armed_A", "touch_A", "touch_event_A", "touch_count_A", "missed_A", "missed_B", "reconnect_A", "reconnect_B", "ready_A", "ready_B"]];
       const start = state.samples[0]?.t || 0;
       for (const sample of state.samples) {
         rows.push([
           Math.round(sample.t - start),
-          sample.load_raw ?? "",
-          sample.zero_raw ?? "",
-          sample.load_delta ?? "",
-          sample.load_filtered ?? "",
-          sample.load_diff ?? "",
-          sample.load_spike ?? "",
-          sample.load_impulse ?? "",
+          sample.load_raw_A ?? "",
+          sample.zero_A ?? "",
+          sample.load_delta_A ?? "",
+          sample.load_filtered_A ?? "",
+          sample.load_raw_B ?? "",
+          sample.zero_B ?? "",
+          sample.load_delta_B ?? "",
+          sample.load_filtered_B ?? "",
           sample.touch_signal ?? "",
           sample.touch_threshold ?? "",
           sample.touch_armed ?? "",
           sample.touch ?? "",
           sample.touch_event ?? "",
           sample.touch_count ?? "",
-          sample.missed_samples ?? "",
-          sample.reconnect_count ?? "",
-          sample.ready ?? "",
+          sample.missed_A ?? "",
+          sample.missed_B ?? "",
+          sample.reconnect_A ?? "",
+          sample.reconnect_B ?? "",
+          sample.load_ready_A ?? sample.ready ?? "",
+          sample.load_ready_B ?? "",
         ]);
       }
 
@@ -984,6 +1184,8 @@
     elements.clearButton.addEventListener("click", clearSamples);
     elements.exportButton.addEventListener("click", exportCsv);
     elements.applyThresholdButton.addEventListener("click", applyTouchThreshold);
+    elements.calibrateAButton.addEventListener("click", () => calibrateSensor("A"));
+    elements.calibrateBButton.addEventListener("click", () => calibrateSensor("B"));
     elements.touchThresholdInput.addEventListener("keydown", (event) => {
       if (event.key === "Enter") {
         applyTouchThreshold();

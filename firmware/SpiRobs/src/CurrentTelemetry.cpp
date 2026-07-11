@@ -1,5 +1,9 @@
 #include "CurrentTelemetry.h"
 
+#include "NetworkConsole.h"
+
+#define Serial spirobs::networkConsole()
+
 #include <Arduino.h>
 
 namespace spirobs {

@@ -5,17 +5,23 @@
 
 #include <cstdlib>
 #include <cstring>
+#include <math.h>
 
+#include "LoadCellCalibration.h"
+#include "LoadCellSensor.h"
+#include "NetworkConsole.h"
 #include "SpiRobsConfig.h"
+
+#define Serial spirobs::networkConsole()
 
 namespace spirobs::load_cell_plotter_mode {
 namespace {
 
 constexpr uint32_t kSerialBaud = 230400;
-constexpr uint8_t kLoadCellSdaPin = 21;
-constexpr uint8_t kLoadCellSclPin = 22;
-constexpr uint32_t kI2cClockHz = 100000;
-constexpr uint8_t kNau7802Address = 0x2A;
+constexpr uint8_t kLoadCellSdaPin = kLoadCellASdaPin;
+constexpr uint8_t kLoadCellSclPin = kLoadCellASclPin;
+constexpr uint32_t kI2cClockHz = kLoadCellI2cClockHz;
+constexpr uint8_t kNau7802Address = kLoadCellI2cAddress;
 constexpr uint16_t kTelemetryIntervalMs = 20;
 constexpr uint16_t kReconnectIntervalMs = 1000;
 constexpr uint16_t kGapStatusIntervalMs = 250;
@@ -31,6 +37,7 @@ constexpr uint16_t kTouchReleaseQuietMs = 160;
 constexpr float kTouchReleaseFraction = 0.45f;
 constexpr float kTouchNoiseMultiplier = 5.0f;
 constexpr float kSpikeNoiseAlpha = 0.04f;
+constexpr int32_t kMinimumCalibrationSpanCounts = 100;
 
 constexpr uint8_t kRegPuCtrl = 0x00;
 constexpr uint8_t kRegCtrl1 = 0x01;
@@ -59,7 +66,12 @@ constexpr uint8_t kLdo3v3 = 0b100;
 constexpr uint8_t kGain128 = 0b111;
 constexpr uint8_t kSps80 = 0b011;
 
+TwoWire loadCellWireB(1);
+LoadCellSensor loadCellB(loadCellWireB, kLoadCellBSdaPin, kLoadCellBSclPin);
+LoadCellSample latestSampleB;
+
 bool loadCellReady = false;
+bool haveZeroOffset = false;
 bool haveFiltered = false;
 bool havePreviousDelta = false;
 int32_t zeroOffset = 0;
@@ -69,6 +81,7 @@ float filteredDelta = 0.0f;
 float spikeNoiseCounts = kDefaultTouchThresholdCounts / kTouchNoiseMultiplier;
 uint32_t lastTelemetryMs = 0;
 uint32_t lastReconnectMs = 0;
+uint32_t lastReconnectBMs = 0;
 uint32_t lastGapStatusMs = 0;
 uint32_t lastHealthMs = 0;
 uint32_t lastSampleMs = 0;
@@ -133,9 +146,13 @@ bool getBit(uint8_t reg, uint8_t bit, bool& isSet) {
   return true;
 }
 
+bool i2cDeviceResponds(TwoWire& wire, uint8_t address) {
+  wire.beginTransmission(address);
+  return wire.endTransmission() == 0;
+}
+
 bool i2cDeviceResponds(uint8_t address) {
-  Wire.beginTransmission(address);
-  return Wire.endTransmission() == 0;
+  return i2cDeviceResponds(Wire, address);
 }
 
 int32_t absoluteCounts(int32_t value) {
@@ -198,7 +215,7 @@ bool markReadFailure(const __FlashStringHelper* reason) {
 
   loadCellReady = false;
   ++reconnectCount;
-  Serial.print(F("load_cell_status:0\treason:"));
+  Serial.print(F("load_cell_status:0\tload_cell_A_status:0\treason:"));
   Serial.print(reason);
   Serial.print(F("\tread_failures:"));
   Serial.print(consecutiveReadFailures);
@@ -222,12 +239,12 @@ void holdMotorPinsDisabled() {
   digitalWrite(kMotorBDirPin, LOW);
 }
 
-void printI2cScan() {
+void printI2cScanFor(char sensorId, TwoWire& wire) {
   uint8_t foundCount = 0;
   uint8_t found[8] = {};
 
   for (uint8_t address = 1; address < 127; ++address) {
-    if (!i2cDeviceResponds(address)) {
+    if (!i2cDeviceResponds(wire, address)) {
       continue;
     }
 
@@ -237,16 +254,25 @@ void printI2cScan() {
     ++foundCount;
   }
 
-  Serial.print(F("i2c_scan_count:"));
+  Serial.print(F("i2c_scan_"));
+  Serial.print(sensorId);
+  Serial.print(F("_count:"));
   Serial.print(foundCount);
   const uint8_t printedCount = foundCount < sizeof(found) ? foundCount : sizeof(found);
   for (uint8_t index = 0; index < printedCount; ++index) {
-    Serial.print(F("\ti2c_addr_"));
+    Serial.print(F("\ti2c_"));
+    Serial.print(sensorId);
+    Serial.print(F("_addr_"));
     Serial.print(index);
     Serial.print(F(":"));
     Serial.print(found[index]);
   }
   Serial.println();
+}
+
+void printI2cScan() {
+  printI2cScanFor('A', Wire);
+  printI2cScanFor('B', loadCellWireB);
 }
 
 bool resetNau7802() {
@@ -489,6 +515,14 @@ void printConfig() {
   Serial.print(kLoadCellSdaPin);
   Serial.print(F("\tscl_pin:"));
   Serial.print(kLoadCellSclPin);
+  Serial.print(F("\tsensor_A_sda_pin:"));
+  Serial.print(kLoadCellASdaPin);
+  Serial.print(F("\tsensor_A_scl_pin:"));
+  Serial.print(kLoadCellASclPin);
+  Serial.print(F("\tsensor_B_sda_pin:"));
+  Serial.print(kLoadCellBSdaPin);
+  Serial.print(F("\tsensor_B_scl_pin:"));
+  Serial.print(kLoadCellBSclPin);
   Serial.print(F("\ti2c_clock:"));
   Serial.print(kI2cClockHz);
   Serial.print(F("\ti2c_addr:"));
@@ -508,36 +542,105 @@ void printConfig() {
   Serial.print(F("\tctrl2:"));
   Serial.print(ctrl2);
   Serial.print(F("\tdevice_rev:"));
-  Serial.println(revision & 0x0F);
+  Serial.print(revision & 0x0F);
+  Serial.print(F("\tcounts_per_force_A:"));
+  Serial.print(loadCellScaleA(), 3);
+  Serial.print(F("\tcounts_per_force_B:"));
+  Serial.println(loadCellScaleB(), 3);
 }
 
 void printHelp() {
   Serial.println(F("SpiRobs load-cell plotter mode"));
   Serial.println(F("Motor outputs are disabled in this firmware mode."));
-  Serial.print(F("I2C SDA GPIO"));
-  Serial.print(kLoadCellSdaPin);
+  Serial.print(F("Load cell A SDA GPIO"));
+  Serial.print(kLoadCellASdaPin);
   Serial.print(F(" SCL GPIO"));
-  Serial.println(kLoadCellSclPin);
+  Serial.println(kLoadCellASclPin);
+  Serial.print(F("Load cell B SDA GPIO"));
+  Serial.print(kLoadCellBSdaPin);
+  Serial.print(F(" SCL GPIO"));
+  Serial.println(kLoadCellBSclPin);
   Serial.println(F("Commands:"));
-  Serial.println(F("  tare  set current load-cell reading as zero"));
+  Serial.println(F("  tare  set both current load-cell readings as zero"));
+  Serial.println(F("  calibrate A 10  calibrate A while a known force of 10 is applied"));
+  Serial.println(F("  calibrate B 10  calibrate B independently"));
   Serial.println(F("  threshold 2000  set touch spike threshold in ADC counts"));
-  Serial.println(F("  scan  print detected I2C addresses"));
+  Serial.println(F("  scan  print detected I2C addresses on both buses"));
   Serial.println(F("  ?     print config and help"));
 }
 
-void printNotReadyLine() {
+void printLoadCellStatus(char sensorId, const LoadCellSensor& sensor) {
+  const LoadCellSample sample = sensor.lastSample();
+  Serial.print(F("load_cell_"));
+  Serial.print(sensorId);
+  Serial.print(F("_status:"));
+  Serial.print(sensor.connected() ? 1 : 0);
+  Serial.print(F("\tsda_pin:"));
+  Serial.print(sensor.sdaPin());
+  Serial.print(F("\tscl_pin:"));
+  Serial.print(sensor.sclPin());
+  Serial.print(F("\tzero_raw:"));
+  Serial.print(sample.zeroCounts);
+  Serial.print(F("\tmissed_samples:"));
+  Serial.print(sample.missedSamples);
+  Serial.print(F("\treconnect_count:"));
+  Serial.println(sample.reconnectCount);
+}
+
+void printSampleFields(char sensorId, const LoadCellSample& sample) {
+  Serial.print(F("\tload_ready_"));
+  Serial.print(sensorId);
+  Serial.print(F(":"));
+  Serial.print(sample.connected ? 1 : 0);
+  Serial.print(F("\tload_valid_"));
+  Serial.print(sensorId);
+  Serial.print(F(":"));
+  Serial.print(sample.valid ? 1 : 0);
+  Serial.print(F("\tload_raw_"));
+  Serial.print(sensorId);
+  Serial.print(F(":"));
+  Serial.print(sample.rawCounts);
+  Serial.print(F("\tload_delta_"));
+  Serial.print(sensorId);
+  Serial.print(F(":"));
+  Serial.print(sample.deltaCounts);
+  Serial.print(F("\tload_filtered_"));
+  Serial.print(sensorId);
+  Serial.print(F(":"));
+  Serial.print(sample.filteredCounts, 1);
+  Serial.print(F("\tzero_"));
+  Serial.print(sensorId);
+  Serial.print(F(":"));
+  Serial.print(sample.zeroCounts);
+  Serial.print(F("\tmissed_"));
+  Serial.print(sensorId);
+  Serial.print(F(":"));
+  Serial.print(sample.missedSamples);
+  Serial.print(F("\treconnect_"));
+  Serial.print(sensorId);
+  Serial.print(F(":"));
+  Serial.print(sample.reconnectCount);
+}
+
+void printNotReadyLine(uint32_t nowMs, const LoadCellSample& sampleB) {
   Serial.print(F("mode_id:4"));
+  Serial.print(F("\tt_ms:"));
+  Serial.print(nowMs);
   Serial.print(F("\tready:0"));
   Serial.print(F("\ti2c_addr:"));
   Serial.print(kNau7802Address);
   Serial.print(F("\tload_raw:0\tload_delta:0\tload_filtered:0"));
+  Serial.print(F("\tload_ready_A:0\tload_valid_A:0\tload_raw_A:0\tload_delta_A:0\tload_filtered_A:0.0"));
+  Serial.print(F("\tzero_A:"));
+  Serial.print(zeroOffset);
+  printSampleFields('B', sampleB);
   Serial.print(F("\tload_spike:0\ttouch:0\ttouch_event:0\ttouch_threshold:"));
   Serial.print(touchThresholdCounts);
   Serial.print(F("\treconnect_count:"));
   Serial.println(reconnectCount);
 }
 
-void printTelemetryLine(int32_t rawReading, uint32_t nowMs) {
+void printTelemetryLine(int32_t rawReading, uint32_t nowMs, const LoadCellSample& sampleB) {
   const uint32_t sampleDtMs = lastSampleMs == 0 ? 0 : nowMs - lastSampleMs;
   const int32_t delta = rawReading - zeroOffset;
   if (!haveFiltered) {
@@ -576,6 +679,25 @@ void printTelemetryLine(int32_t rawReading, uint32_t nowMs) {
   Serial.print(delta);
   Serial.print(F("\tload_filtered:"));
   Serial.print(filteredDelta, 1);
+  Serial.print(F("\tload_ready_A:1"));
+  Serial.print(F("\tload_valid_A:1"));
+  Serial.print(F("\tload_raw_A:"));
+  Serial.print(rawReading);
+  Serial.print(F("\tload_delta_A:"));
+  Serial.print(delta);
+  Serial.print(F("\tload_filtered_A:"));
+  Serial.print(filteredDelta, 1);
+  Serial.print(F("\tforce_A:"));
+  Serial.print(filteredDelta / loadCellScaleA(), 4);
+  Serial.print(F("\tzero_A:"));
+  Serial.print(zeroOffset);
+  printSampleFields('B', sampleB);
+  Serial.print(F("\tforce_B:"));
+  Serial.print(sampleB.filteredCounts / loadCellScaleB(), 4);
+  Serial.print(F("\tcounts_per_force_A:"));
+  Serial.print(loadCellScaleA(), 3);
+  Serial.print(F("\tcounts_per_force_B:"));
+  Serial.print(loadCellScaleB(), 3);
   Serial.print(F("\ttouch_signal:"));
   Serial.print(touchSignalCounts);
   Serial.print(F("\ttouch_threshold:"));
@@ -612,7 +734,9 @@ void printHealth(uint32_t nowMs) {
   Serial.print(F("\tmissed_samples:"));
   Serial.print(missedSampleCount);
   Serial.print(F("\treconnect_count:"));
-  Serial.println(reconnectCount);
+  Serial.print(reconnectCount);
+  printSampleFields('B', latestSampleB);
+  Serial.println();
 }
 
 void printGapStatus(uint32_t nowMs, const __FlashStringHelper* reason) {
@@ -632,23 +756,128 @@ void printGapStatus(uint32_t nowMs, const __FlashStringHelper* reason) {
 }
 
 void tareLoadCell() {
-  if (!loadCellReady) {
-    Serial.println(F("tare_status:0"));
+  bool tareA = false;
+  int32_t average = 0;
+  if (loadCellReady && averageReading(16, 1000, average)) {
+    zeroOffset = average;
+    haveZeroOffset = true;
+    haveFiltered = false;
+    filteredDelta = 0.0f;
+    resetTouchDetector(true);
+    tareA = true;
+  }
+
+  const bool tareB = loadCellB.tare();
+  latestSampleB = loadCellB.lastSample();
+  const bool savedA = tareA && saveLoadCellZero('A', zeroOffset);
+  const bool savedB = tareB && saveLoadCellZero('B', latestSampleB.zeroCounts);
+
+  Serial.print(F("tare_status:"));
+  Serial.print(tareA && tareB && savedA && savedB ? 1 : 0);
+  Serial.print(F("\tA:"));
+  Serial.print(tareA ? 1 : 0);
+  Serial.print(F("\tB:"));
+  Serial.print(tareB ? 1 : 0);
+  Serial.print(F("\tzero_raw:"));
+  Serial.print(zeroOffset);
+  Serial.print(F("\tzero_A:"));
+  Serial.print(zeroOffset);
+  Serial.print(F("\tzero_B:"));
+  Serial.print(latestSampleB.zeroCounts);
+  Serial.print(F("\tzero_saved_A:"));
+  Serial.print(savedA ? 1 : 0);
+  Serial.print(F("\tzero_saved_B:"));
+  Serial.println(savedB ? 1 : 0);
+}
+
+void calibrateLoadCell(char sensorId, float referenceForce) {
+  if (!isfinite(referenceForce) || referenceForce <= 0.0f) {
+    Serial.println(F("calibration_status:0\treason:invalid_reference"));
     return;
   }
 
   int32_t average = 0;
-  if (!averageReading(16, 1000, average)) {
-    Serial.println(F("tare_status:0"));
+  int32_t zero = 0;
+  bool measured = false;
+  if (sensorId == 'A' || sensorId == 'a') {
+    measured = loadCellReady && averageReading(24, 1500, average);
+    zero = zeroOffset;
+    sensorId = 'A';
+  } else if (sensorId == 'B' || sensorId == 'b') {
+    measured = loadCellB.averageRaw(24, 1500, average);
+    zero = loadCellB.lastSample().zeroCounts;
+    sensorId = 'B';
+  } else {
+    Serial.println(F("calibration_status:0\treason:invalid_sensor"));
     return;
   }
 
-  zeroOffset = average;
-  haveFiltered = false;
-  filteredDelta = 0.0f;
-  resetTouchDetector(true);
-  Serial.print(F("tare_status:1\tzero_raw:"));
-  Serial.println(zeroOffset);
+  if (!measured) {
+    Serial.print(F("calibration_status:0\tsensor:"));
+    Serial.print(sensorId);
+    Serial.println(F("\treason:read_failed"));
+    return;
+  }
+
+  const float spanCounts = fabsf(static_cast<float>(average) - static_cast<float>(zero));
+  if (spanCounts < kMinimumCalibrationSpanCounts) {
+    Serial.print(F("calibration_status:0\tsensor:"));
+    Serial.print(sensorId);
+    Serial.print(F("\treason:span_too_small\tspan_counts:"));
+    Serial.println(spanCounts, 1);
+    return;
+  }
+
+  const float scale = spanCounts / referenceForce;
+  if (!saveLoadCellScale(sensorId, scale)) {
+    Serial.print(F("calibration_status:0\tsensor:"));
+    Serial.print(sensorId);
+    Serial.println(F("\treason:save_failed"));
+    return;
+  }
+
+  Serial.print(F("calibration_status:1\tsensor:"));
+  Serial.print(sensorId);
+  Serial.print(F("\treference_force:"));
+  Serial.print(referenceForce, 4);
+  Serial.print(F("\tspan_counts:"));
+  Serial.print(spanCounts, 1);
+  Serial.print(F("\tcounts_per_force_A:"));
+  Serial.print(loadCellScaleA(), 3);
+  Serial.print(F("\tcounts_per_force_B:"));
+  Serial.println(loadCellScaleB(), 3);
+}
+
+bool processCalibrationCommand(char* command) {
+  char* args = nullptr;
+  if (strncmp(command, "calibrate", 9) == 0) {
+    args = command + 9;
+  } else if (strncmp(command, "cal", 3) == 0) {
+    args = command + 3;
+  } else {
+    return false;
+  }
+
+  while (*args == ' ' || *args == '\t') {
+    ++args;
+  }
+  const char sensorId = *args;
+  if (*args != '\0') {
+    ++args;
+  }
+  while (*args == ' ' || *args == '\t') {
+    ++args;
+  }
+
+  char* end = nullptr;
+  const float referenceForce = strtof(args, &end);
+  if (end == args) {
+    Serial.println(F("calibration_status:0\treason:invalid_reference"));
+    return true;
+  }
+
+  calibrateLoadCell(sensorId, referenceForce);
+  return true;
 }
 
 bool processThresholdCommand(char* command) {
@@ -706,6 +935,10 @@ void processCommand(char* command) {
     return;
   }
 
+  if (processCalibrationCommand(command)) {
+    return;
+  }
+
   if (processThresholdCommand(command)) {
     return;
   }
@@ -734,25 +967,39 @@ void pollSerialCommands() {
 }
 
 void tryConnectLoadCell() {
-  loadCellReady = beginNau7802();
+  const bool addressResponds = i2cDeviceResponds(kNau7802Address);
+  loadCellReady = addressResponds && beginNau7802();
   haveFiltered = false;
   resetTouchDetector(false);
   resetReadHealth();
 
   if (loadCellReady) {
     int32_t average = 0;
-    if (averageReading(8, 1000, average)) {
+    if (!haveZeroOffset && averageReading(8, 1000, average)) {
       zeroOffset = average;
+      haveZeroOffset = true;
     }
-    Serial.print(F("load_cell_status:1\tzero_raw:"));
+    Serial.print(F("load_cell_status:1\tload_cell_A_status:1\tzero_raw:"));
     Serial.println(zeroOffset);
     consecutiveReadFailures = 0;
     lastSampleMs = millis();
     printConfig();
   } else {
-    Serial.println(F("load_cell_status:0"));
+    Serial.print(F("load_cell_status:0\tload_cell_A_status:0\treason:"));
+    Serial.println(addressResponds ? F("init_failed") : F("no_ack"));
     printI2cScan();
   }
+}
+
+void reconnectLoadCellB(uint32_t nowMs) {
+  if (loadCellB.connected() || nowMs - lastReconnectBMs < kReconnectIntervalMs) {
+    return;
+  }
+
+  lastReconnectBMs = nowMs;
+  loadCellB.reconnect();
+  latestSampleB = loadCellB.lastSample();
+  printLoadCellStatus('B', loadCellB);
 }
 
 }  // namespace
@@ -761,13 +1008,22 @@ void setup() {
   Serial.begin(kSerialBaud);
   delay(200);
 
+  beginLoadCellCalibration();
+  zeroOffset = loadCellZeroA();
+  haveZeroOffset = true;
+  loadCellB.setZeroCounts(loadCellZeroB());
+
   holdMotorPinsDisabled();
   Wire.begin(kLoadCellSdaPin, kLoadCellSclPin);
   Wire.setClock(kI2cClockHz);
   Wire.setTimeOut(20);
+  loadCellB.begin();
+  latestSampleB = loadCellB.lastSample();
 
   printHelp();
   tryConnectLoadCell();
+  printLoadCellStatus('B', loadCellB);
+  lastReconnectBMs = millis();
 }
 
 void loop() {
@@ -775,7 +1031,14 @@ void loop() {
   pollSerialCommands();
 
   const uint32_t nowMs = millis();
+  reconnectLoadCellB(nowMs);
   printHealth(nowMs);
+
+  if (nowMs - lastTelemetryMs < kTelemetryIntervalMs) {
+    return;
+  }
+  lastTelemetryMs = nowMs;
+  latestSampleB = loadCellB.readSample();
 
   if (!loadCellReady) {
     if (nowMs - lastReconnectMs >= kReconnectIntervalMs) {
@@ -783,17 +1046,11 @@ void loop() {
       tryConnectLoadCell();
     }
 
-    if (nowMs - lastTelemetryMs >= kReconnectIntervalMs) {
-      lastTelemetryMs = nowMs;
-      printNotReadyLine();
+    if (!loadCellReady) {
+      printNotReadyLine(nowMs, latestSampleB);
     }
     return;
   }
-
-  if (nowMs - lastTelemetryMs < kTelemetryIntervalMs) {
-    return;
-  }
-  lastTelemetryMs = nowMs;
 
   bool ready = false;
   if (!checkReadingAvailable(ready)) {
@@ -811,7 +1068,7 @@ void loop() {
     return;
   }
 
-  printTelemetryLine(rawReading, nowMs);
+  printTelemetryLine(rawReading, nowMs, latestSampleB);
   markSampleOk(nowMs);
 }
 
