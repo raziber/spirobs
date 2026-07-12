@@ -34,6 +34,10 @@
       box-sizing: border-box;
     }
 
+    [hidden] {
+      display: none !important;
+    }
+
     html,
     body {
       min-height: 100%;
@@ -607,15 +611,119 @@
           <button class="button" id="applyButton" type="button" disabled>Apply</button>
         </div>
 
+        <div class="force-controls jog-controls">
+          <div class="panel-title">Jog test</div>
+          <div class="field">
+            <label for="jogAxisSelect">Axis</label>
+            <select class="select" id="jogAxisSelect" disabled>
+              <option value="common">Common</option>
+              <option value="differential">Differential</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="jogDirectionSelect">Direction</label>
+            <select class="select" id="jogDirectionSelect" disabled>
+              <option value="+">Positive (+)</option>
+              <option value="-">Negative (-)</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="jogPwmInput">PWM (1–25)</label>
+            <input class="input" id="jogPwmInput" type="number" min="1" max="25" step="1" value="8" disabled>
+          </div>
+          <div class="field">
+            <label for="jogDurationInput">Pulse (ms)</label>
+            <input class="input" id="jogDurationInput" type="number" min="50" max="500" step="10" value="150" disabled>
+          </div>
+          <div class="field">
+            <label for="jogLimitAInput">Cutoff A (gf)</label>
+            <input class="input" id="jogLimitAInput" type="number" min="1" max="1000" step="1" value="100" disabled>
+          </div>
+          <div class="field">
+            <label for="jogLimitBInput">Cutoff B (gf)</label>
+            <input class="input" id="jogLimitBInput" type="number" min="1" max="1000" step="1" value="100" disabled>
+          </div>
+          <button class="button start" id="jogButton" type="button" disabled>Pulse</button>
+        </div>
+
+        <div class="force-controls controller-controls">
+          <div class="panel-title">Controller</div>
+          <div class="field">
+            <label for="controllerSelect">Type</label>
+            <select class="select" id="controllerSelect" disabled>
+              <option value="coupled">Coupled Fc/Fd PID</option>
+              <option value="independent">Independent A/B PID</option>
+              <option value="bangbang">Bang-bang</option>
+              <option value="tension">Preload + differential tension PI</option>
+            </select>
+          </div>
+          <div class="field" data-pid-setting>
+            <label for="controllerKp1Input" id="controllerKp1Label">Fc Kp</label>
+            <input class="input" id="controllerKp1Input" type="number" min="0" max="100" step="0.01" value="0.12" disabled>
+          </div>
+          <div class="field" data-pid-setting>
+            <label for="controllerKi1Input" id="controllerKi1Label">Fc Ki</label>
+            <input class="input" id="controllerKi1Input" type="number" min="0" max="100" step="0.01" value="0" disabled>
+          </div>
+          <div class="field" data-pid-setting data-derivative-setting>
+            <label for="controllerKd1Input" id="controllerKd1Label">Fc Kd</label>
+            <input class="input" id="controllerKd1Input" type="number" min="0" max="100" step="0.01" value="0.04" disabled>
+          </div>
+          <div class="field" data-pid-setting>
+            <label for="controllerKp2Input" id="controllerKp2Label">Fd Kp</label>
+            <input class="input" id="controllerKp2Input" type="number" min="0" max="100" step="0.01" value="0.18" disabled>
+          </div>
+          <div class="field" data-pid-setting>
+            <label for="controllerKi2Input" id="controllerKi2Label">Fd Ki</label>
+            <input class="input" id="controllerKi2Input" type="number" min="0" max="100" step="0.01" value="0" disabled>
+          </div>
+          <div class="field" data-pid-setting data-derivative-setting>
+            <label for="controllerKd2Input" id="controllerKd2Label">Fd Kd</label>
+            <input class="input" id="controllerKd2Input" type="number" min="0" max="100" step="0.01" value="0.08" disabled>
+          </div>
+          <div class="field">
+            <label for="controllerDeadbandInput">Tolerance (gf)</label>
+            <input class="input" id="controllerDeadbandInput" type="number" min="0" max="1000" step="0.5" value="1" disabled>
+          </div>
+          <div class="field" data-pid-setting>
+            <label for="controllerMax1Input" id="controllerMax1Label">Fc max PWM</label>
+            <input class="input" id="controllerMax1Input" type="number" min="1" max="40" step="1" value="25" disabled>
+          </div>
+          <div class="field" data-pid-setting>
+            <label for="controllerMax2Input" id="controllerMax2Label">Fd max PWM</label>
+            <input class="input" id="controllerMax2Input" type="number" min="1" max="40" step="1" value="25" disabled>
+          </div>
+          <div class="field" data-bang-setting hidden>
+            <label for="controllerBangPullInput" id="controllerBangPullLabel">Pull PWM</label>
+            <input class="input" id="controllerBangPullInput" type="number" min="1" max="40" step="1" value="25" disabled>
+          </div>
+          <div class="field" data-bang-setting hidden>
+            <label for="controllerBangReleaseInput" id="controllerBangReleaseLabel">Release PWM</label>
+            <input class="input" id="controllerBangReleaseInput" type="number" min="1" max="40" step="1" value="20" disabled>
+          </div>
+          <div class="field" data-tension-note hidden>
+            <span>STUCK uses load-cell response rate; running friction is PWM 4.</span>
+          </div>
+          <button class="button" id="applyControllerButton" type="button" disabled>Apply controller</button>
+        </div>
+
         <div class="force-controls">
           <div class="panel-title">Force</div>
-          <div class="field">
+          <div class="field" data-cable-target>
             <label for="forceAInput">Pull A (gf)</label>
             <input class="input" id="forceAInput" type="number" disabled>
           </div>
-          <div class="field">
+          <div class="field" data-cable-target>
             <label for="forceBInput">Pull B (gf)</label>
             <input class="input" id="forceBInput" type="number" disabled>
+          </div>
+          <div class="field" data-tension-target hidden>
+            <label for="preloadInput">Preload (gf)</label>
+            <input class="input" id="preloadInput" type="number" disabled>
+          </div>
+          <div class="field" data-tension-target hidden>
+            <label for="differentialInput">Delta tension (gf)</label>
+            <input class="input" id="differentialInput" type="number" disabled>
           </div>
           <div class="field">
             <label for="minimumTautForceInput">Min taut (gf)</label>
@@ -746,9 +854,14 @@
             <span>Rate: <strong id="sampleRate">-- Hz</strong></span>
             <span>Window: <strong id="windowLabel">30 s</strong></span>
             <span>Force unit: <strong>gf</strong></span>
+            <span>Controller: <strong id="controllerStatus">coupled Fc/Fd PID</strong></span>
             <span>Calibration: <strong id="calibrationStatus">--</strong></span>
             <span>Control A: <strong id="footerPwmA">0</strong></span>
             <span>Control B: <strong id="footerPwmB">0</strong></span>
+            <span>Fc measured/target: <strong id="commonForceValue">--</strong></span>
+            <span>Fd measured/target: <strong id="differentialForceValue">--</strong></span>
+            <span>Uc: <strong id="commonControlValue">--</strong></span>
+            <span>Ud: <strong id="differentialControlValue">--</strong></span>
           </div>
         </div>
       </section>
@@ -766,6 +879,42 @@
       defaultPwm: 25,
       maxPwm: 80,
       heartbeatPeriodMs: 200,
+    };
+
+    const JOG_CONFIG = {
+      maxPwm: 25,
+      minDurationMs: 50,
+      maxDurationMs: 500,
+      maxForceGf: 1000,
+    };
+
+    const CONTROLLER_CONFIG = {
+      type: "coupled",
+      kp1: 0.12,
+      ki1: 0,
+      kd1: 0.04,
+      kp2: 0.18,
+      ki2: 0,
+      kd2: 0.08,
+      deadbandGf: 1,
+      maxPwm1: 25,
+      maxPwm2: 25,
+      bangPullPwm: 25,
+      bangReleasePwm: 20,
+      maxTunablePwm: 40,
+      tensionDefaults: {
+        kp1: 0.20,
+        ki1: 0.08,
+        kd1: 0,
+        kp2: 0.20,
+        ki2: 0.08,
+        kd2: 0,
+        deadbandGf: 1,
+        maxPwm1: 25,
+        maxPwm2: 25,
+        breakawayPwmA: 9,
+        breakawayPwmB: 21,
+      },
     };
 
     const FORCE_CONFIG = {
@@ -865,6 +1014,7 @@
       pathLastTargetA: 0,
       pathLastTargetB: 0,
       pathSending: false,
+      tensionTargetInitialized: false,
     };
 
     const elements = {
@@ -877,10 +1027,42 @@
       startButton: document.querySelector("#startButton"),
       stopButton: document.querySelector("#stopButton"),
       applyButton: document.querySelector("#applyButton"),
+      jogButton: document.querySelector("#jogButton"),
+      jogAxisSelect: document.querySelector("#jogAxisSelect"),
+      jogDirectionSelect: document.querySelector("#jogDirectionSelect"),
+      jogPwmInput: document.querySelector("#jogPwmInput"),
+      jogDurationInput: document.querySelector("#jogDurationInput"),
+      jogLimitAInput: document.querySelector("#jogLimitAInput"),
+      jogLimitBInput: document.querySelector("#jogLimitBInput"),
+      controllerSelect: document.querySelector("#controllerSelect"),
+      controllerKp1Input: document.querySelector("#controllerKp1Input"),
+      controllerKi1Input: document.querySelector("#controllerKi1Input"),
+      controllerKd1Input: document.querySelector("#controllerKd1Input"),
+      controllerKp2Input: document.querySelector("#controllerKp2Input"),
+      controllerKi2Input: document.querySelector("#controllerKi2Input"),
+      controllerKd2Input: document.querySelector("#controllerKd2Input"),
+      controllerDeadbandInput: document.querySelector("#controllerDeadbandInput"),
+      controllerMax1Input: document.querySelector("#controllerMax1Input"),
+      controllerMax2Input: document.querySelector("#controllerMax2Input"),
+      controllerBangPullInput: document.querySelector("#controllerBangPullInput"),
+      controllerBangReleaseInput: document.querySelector("#controllerBangReleaseInput"),
+      controllerBangPullLabel: document.querySelector("#controllerBangPullLabel"),
+      controllerBangReleaseLabel: document.querySelector("#controllerBangReleaseLabel"),
+      controllerKp1Label: document.querySelector("#controllerKp1Label"),
+      controllerKi1Label: document.querySelector("#controllerKi1Label"),
+      controllerKd1Label: document.querySelector("#controllerKd1Label"),
+      controllerKp2Label: document.querySelector("#controllerKp2Label"),
+      controllerKi2Label: document.querySelector("#controllerKi2Label"),
+      controllerKd2Label: document.querySelector("#controllerKd2Label"),
+      controllerMax1Label: document.querySelector("#controllerMax1Label"),
+      controllerMax2Label: document.querySelector("#controllerMax2Label"),
+      applyControllerButton: document.querySelector("#applyControllerButton"),
       startForceButton: document.querySelector("#startForceButton"),
       applyForceButton: document.querySelector("#applyForceButton"),
       forceAInput: document.querySelector("#forceAInput"),
       forceBInput: document.querySelector("#forceBInput"),
+      preloadInput: document.querySelector("#preloadInput"),
+      differentialInput: document.querySelector("#differentialInput"),
       minimumTautForceInput: document.querySelector("#minimumTautForceInput"),
       targetRampInput: document.querySelector("#targetRampInput"),
       forceLimitAInput: document.querySelector("#forceLimitAInput"),
@@ -920,7 +1102,12 @@
       windowLabel: document.querySelector("#windowLabel"),
       footerPwmA: document.querySelector("#footerPwmA"),
       footerPwmB: document.querySelector("#footerPwmB"),
+      commonForceValue: document.querySelector("#commonForceValue"),
+      differentialForceValue: document.querySelector("#differentialForceValue"),
+      commonControlValue: document.querySelector("#commonControlValue"),
+      differentialControlValue: document.querySelector("#differentialControlValue"),
       calibrationStatus: document.querySelector("#calibrationStatus"),
+      controllerStatus: document.querySelector("#controllerStatus"),
       seriesToggles: document.querySelector("#seriesToggles"),
     };
 
@@ -974,6 +1161,13 @@
         input.step = String(FORCE_CONFIG.targetStepA);
       }
 
+      elements.preloadInput.min = "0";
+      elements.preloadInput.max = String(FORCE_CONFIG.maxAllowedForceA);
+      elements.preloadInput.step = String(FORCE_CONFIG.targetStepA);
+      elements.differentialInput.min = String(-FORCE_CONFIG.maxAllowedForceA);
+      elements.differentialInput.max = String(FORCE_CONFIG.maxAllowedForceA);
+      elements.differentialInput.step = String(FORCE_CONFIG.targetStepA);
+
       for (const input of [elements.forceLimitAInput, elements.forceLimitBInput]) {
         input.min = "0";
         input.max = String(FORCE_CONFIG.maxAllowedForceA);
@@ -990,6 +1184,8 @@
       if (resetValues) {
         elements.forceAInput.value = FORCE_CONFIG.defaultTargetA.toFixed(FORCE_CONFIG.inputPrecision);
         elements.forceBInput.value = FORCE_CONFIG.defaultTargetA.toFixed(FORCE_CONFIG.inputPrecision);
+        elements.preloadInput.value = FORCE_CONFIG.defaultMinimumTautForce.toFixed(FORCE_CONFIG.inputPrecision);
+        elements.differentialInput.value = (0).toFixed(FORCE_CONFIG.inputPrecision);
         elements.minimumTautForceInput.value = FORCE_CONFIG.defaultMinimumTautForce.toFixed(FORCE_CONFIG.inputPrecision);
         elements.targetRampInput.value = FORCE_CONFIG.defaultTargetRampGfPerSecond.toFixed(FORCE_CONFIG.inputPrecision);
         elements.forceLimitAInput.value = FORCE_CONFIG.defaultLimitA.toFixed(FORCE_CONFIG.inputPrecision);
@@ -1011,8 +1207,115 @@
       elements.forceLimitBInput.value = limitB.toFixed(FORCE_CONFIG.inputPrecision);
       elements.forceAInput.value = targetA.toFixed(FORCE_CONFIG.inputPrecision);
       elements.forceBInput.value = targetB.toFixed(FORCE_CONFIG.inputPrecision);
+      // A late firmware config response must not overwrite a preload/delta
+      // value the operator has already entered in tension mode.
+      if (elements.controllerSelect.value !== "tension") {
+        const preload = 0.5 * (targetA + targetB);
+        const differential = 0.5 * (targetA - targetB);
+        elements.preloadInput.value = preload.toFixed(FORCE_CONFIG.inputPrecision);
+        elements.differentialInput.value = differential.toFixed(FORCE_CONFIG.inputPrecision);
+      }
       elements.minimumTautForceInput.value = minimumTautForce.toFixed(FORCE_CONFIG.inputPrecision);
       elements.targetRampInput.value = targetRamp.toFixed(FORCE_CONFIG.inputPrecision);
+    }
+
+    function controllerTypeFromId(typeId) {
+      return typeId === 1 ? "independent"
+        : typeId === 2 ? "bangbang"
+        : typeId === 3 ? "tension"
+        : "coupled";
+    }
+
+    function updateControllerParameterUi() {
+      const type = elements.controllerSelect.value;
+      const bangBang = type === "bangbang";
+      const tension = type === "tension";
+      document.querySelectorAll("[data-pid-setting]").forEach((element) => {
+        element.hidden = bangBang;
+      });
+      document.querySelectorAll("[data-derivative-setting]").forEach((element) => {
+        element.hidden = bangBang || tension;
+      });
+      document.querySelectorAll("[data-bang-setting]").forEach((element) => {
+        element.hidden = !bangBang && !tension;
+      });
+      document.querySelectorAll("[data-tension-note], [data-tension-target]").forEach((element) => {
+        element.hidden = !tension;
+      });
+      document.querySelectorAll("[data-cable-target]").forEach((element) => {
+        element.hidden = tension;
+      });
+
+      const set1 = type === "coupled" ? "Fc" : "A";
+      const set2 = type === "coupled" ? "Fd" : "B";
+      elements.controllerKp1Label.textContent = `${set1} Kp (cmd/gf)`;
+      elements.controllerKi1Label.textContent = `${set1} Ki (cmd/(gf·s))`;
+      elements.controllerKd1Label.textContent = `${set1} Kd (cmd/(gf/s))`;
+      elements.controllerKp2Label.textContent = `${set2} Kp (cmd/gf)`;
+      elements.controllerKi2Label.textContent = `${set2} Ki (cmd/(gf·s))`;
+      elements.controllerKd2Label.textContent = `${set2} Kd (cmd/(gf/s))`;
+      elements.controllerMax1Label.textContent = `${set1} max PWM`;
+      elements.controllerMax2Label.textContent = `${set2} max PWM`;
+      elements.controllerBangPullLabel.textContent = tension ? "A breakaway PWM" : "Pull PWM";
+      elements.controllerBangReleaseLabel.textContent = tension ? "B breakaway PWM" : "Release PWM";
+    }
+
+    function handleControllerTypeChange() {
+      const tension = elements.controllerSelect.value === "tension";
+      if (tension && CONTROLLER_CONFIG.type !== "tension") {
+        const defaults = CONTROLLER_CONFIG.tensionDefaults;
+        elements.controllerKp1Input.value = String(defaults.kp1);
+        elements.controllerKi1Input.value = String(defaults.ki1);
+        elements.controllerKd1Input.value = String(defaults.kd1);
+        elements.controllerKp2Input.value = String(defaults.kp2);
+        elements.controllerKi2Input.value = String(defaults.ki2);
+        elements.controllerKd2Input.value = String(defaults.kd2);
+        elements.controllerDeadbandInput.value = String(defaults.deadbandGf);
+        elements.controllerMax1Input.value = String(defaults.maxPwm1);
+        elements.controllerMax2Input.value = String(defaults.maxPwm2);
+        elements.controllerBangPullInput.value = String(defaults.breakawayPwmA);
+        elements.controllerBangReleaseInput.value = String(defaults.breakawayPwmB);
+        if (!state.tensionTargetInitialized) {
+          const targetA = clampNonnegativeNumber(Number.parseFloat(elements.forceAInput.value));
+          const targetB = clampNonnegativeNumber(Number.parseFloat(elements.forceBInput.value));
+          const minimumTaut = clampNonnegativeNumber(Number.parseFloat(elements.minimumTautForceInput.value));
+          elements.preloadInput.value = Math.max(minimumTaut, 0.5 * (targetA + targetB))
+            .toFixed(FORCE_CONFIG.inputPrecision);
+          elements.differentialInput.value = (0.5 * (targetA - targetB))
+            .toFixed(FORCE_CONFIG.inputPrecision);
+          state.tensionTargetInitialized = true;
+        }
+      }
+      updateControllerParameterUi();
+      const description = tension ? "Preload + differential tension PI"
+        : elements.controllerSelect.value === "independent" ? "Independent A/B PID"
+        : elements.controllerSelect.value === "bangbang" ? "Bang-bang"
+        : "Coupled Fc/Fd PID";
+      setStatus(`${description} selected but not applied. Click Apply controller or Force Start.`);
+    }
+
+    function applyControllerConfigToInputs() {
+      elements.controllerSelect.value = CONTROLLER_CONFIG.type;
+      elements.controllerKp1Input.value = String(CONTROLLER_CONFIG.kp1);
+      elements.controllerKi1Input.value = String(CONTROLLER_CONFIG.ki1);
+      elements.controllerKd1Input.value = String(CONTROLLER_CONFIG.kd1);
+      elements.controllerKp2Input.value = String(CONTROLLER_CONFIG.kp2);
+      elements.controllerKi2Input.value = String(CONTROLLER_CONFIG.ki2);
+      elements.controllerKd2Input.value = String(CONTROLLER_CONFIG.kd2);
+      elements.controllerDeadbandInput.value = String(CONTROLLER_CONFIG.deadbandGf);
+      elements.controllerMax1Input.value = String(CONTROLLER_CONFIG.maxPwm1);
+      elements.controllerMax2Input.value = String(CONTROLLER_CONFIG.maxPwm2);
+      elements.controllerBangPullInput.value = String(CONTROLLER_CONFIG.bangPullPwm);
+      elements.controllerBangReleaseInput.value = String(CONTROLLER_CONFIG.bangReleasePwm);
+      for (const input of [
+        elements.controllerMax1Input,
+        elements.controllerMax2Input,
+        elements.controllerBangPullInput,
+        elements.controllerBangReleaseInput,
+      ]) {
+        input.max = String(CONTROLLER_CONFIG.maxTunablePwm);
+      }
+      updateControllerParameterUi();
     }
 
     function renderSeriesToggles() {
@@ -1045,6 +1348,7 @@
     function initializeControls() {
       applyMotorConfigToInputs(true);
       applyForceConfigToInputs(true);
+      applyControllerConfigToInputs();
       updatePinLabels();
       renderSeriesToggles();
 
@@ -1079,6 +1383,35 @@
       }
       if (Number.isFinite(fields.default_pwm)) {
         MOTOR_CONFIG.defaultPwm = Math.round(clampNumber(fields.default_pwm, 0, MOTOR_CONFIG.maxPwm));
+      }
+      if (Number.isFinite(fields.max_jog_pwm)) {
+        JOG_CONFIG.maxPwm = Math.max(1, Math.round(fields.max_jog_pwm));
+        elements.jogPwmInput.max = String(JOG_CONFIG.maxPwm);
+      }
+      if (Number.isFinite(fields.max_tunable_force_pwm)) {
+        CONTROLLER_CONFIG.maxTunablePwm = Math.max(1, Math.round(fields.max_tunable_force_pwm));
+      }
+      if (Number.isFinite(fields.controller_type)) {
+        CONTROLLER_CONFIG.type = controllerTypeFromId(fields.controller_type);
+      }
+      if (Number.isFinite(fields.controller_kp1)) CONTROLLER_CONFIG.kp1 = fields.controller_kp1;
+      if (Number.isFinite(fields.controller_ki1)) CONTROLLER_CONFIG.ki1 = fields.controller_ki1;
+      if (Number.isFinite(fields.controller_kd1)) CONTROLLER_CONFIG.kd1 = fields.controller_kd1;
+      if (Number.isFinite(fields.controller_kp2)) CONTROLLER_CONFIG.kp2 = fields.controller_kp2;
+      if (Number.isFinite(fields.controller_ki2)) CONTROLLER_CONFIG.ki2 = fields.controller_ki2;
+      if (Number.isFinite(fields.controller_kd2)) CONTROLLER_CONFIG.kd2 = fields.controller_kd2;
+      if (Number.isFinite(fields.controller_deadband_gf)) CONTROLLER_CONFIG.deadbandGf = fields.controller_deadband_gf;
+      if (Number.isFinite(fields.controller_max_pwm1)) CONTROLLER_CONFIG.maxPwm1 = fields.controller_max_pwm1;
+      if (Number.isFinite(fields.controller_max_pwm2)) CONTROLLER_CONFIG.maxPwm2 = fields.controller_max_pwm2;
+      if (Number.isFinite(fields.controller_bang_pull_pwm)) CONTROLLER_CONFIG.bangPullPwm = fields.controller_bang_pull_pwm;
+      if (Number.isFinite(fields.controller_bang_release_pwm)) CONTROLLER_CONFIG.bangReleasePwm = fields.controller_bang_release_pwm;
+      if (Number.isFinite(fields.min_jog_ms)) {
+        JOG_CONFIG.minDurationMs = Math.round(fields.min_jog_ms);
+        elements.jogDurationInput.min = String(JOG_CONFIG.minDurationMs);
+      }
+      if (Number.isFinite(fields.max_jog_ms)) {
+        JOG_CONFIG.maxDurationMs = Math.round(fields.max_jog_ms);
+        elements.jogDurationInput.max = String(JOG_CONFIG.maxDurationMs);
       }
       if (Number.isFinite(fields.max_force_A)) {
         FORCE_CONFIG.maxAllowedForceA = fields.max_force_A;
@@ -1138,6 +1471,7 @@
 
       applyMotorConfigToInputs(false);
       applyForceConfigToInputs(false);
+      applyControllerConfigToInputs();
       updatePinLabels();
       const calibrationReady = FORCE_CONFIG.calibrationSavedA && FORCE_CONFIG.calibrationSavedB;
       elements.calibrationStatus.textContent = calibrationReady ? "saved A/B" : "recalibration required";
@@ -1150,10 +1484,36 @@
       elements.startButton.disabled = !enabled;
       elements.stopButton.disabled = !enabled;
       elements.applyButton.disabled = !enabled;
+      elements.jogButton.disabled = !enabled;
+      elements.jogAxisSelect.disabled = !enabled;
+      elements.jogDirectionSelect.disabled = !enabled;
+      elements.jogPwmInput.disabled = !enabled;
+      elements.jogDurationInput.disabled = !enabled;
+      elements.jogLimitAInput.disabled = !enabled;
+      elements.jogLimitBInput.disabled = !enabled;
+      elements.controllerSelect.disabled = !enabled;
+      elements.applyControllerButton.disabled = !enabled;
+      for (const input of [
+        elements.controllerKp1Input,
+        elements.controllerKi1Input,
+        elements.controllerKd1Input,
+        elements.controllerKp2Input,
+        elements.controllerKi2Input,
+        elements.controllerKd2Input,
+        elements.controllerDeadbandInput,
+        elements.controllerMax1Input,
+        elements.controllerMax2Input,
+        elements.controllerBangPullInput,
+        elements.controllerBangReleaseInput,
+      ]) {
+        input.disabled = !enabled;
+      }
       elements.startForceButton.disabled = !enabled;
       elements.applyForceButton.disabled = !enabled;
       elements.forceAInput.disabled = !enabled;
       elements.forceBInput.disabled = !enabled;
+      elements.preloadInput.disabled = !enabled;
+      elements.differentialInput.disabled = !enabled;
       elements.minimumTautForceInput.disabled = !enabled;
       elements.targetRampInput.disabled = !enabled;
       elements.forceLimitAInput.disabled = !enabled;
@@ -1256,17 +1616,126 @@
       setStatus("Motors stopped");
     }
 
+    async function pulseJogTest() {
+      const axis = elements.jogAxisSelect.value === "differential" ? "differential" : "common";
+      const direction = elements.jogDirectionSelect.value === "-" ? "-" : "+";
+      const pwm = Math.round(clampNumber(Number.parseFloat(elements.jogPwmInput.value), 1, JOG_CONFIG.maxPwm));
+      const durationMs = Math.round(clampNumber(
+        Number.parseFloat(elements.jogDurationInput.value),
+        JOG_CONFIG.minDurationMs,
+        JOG_CONFIG.maxDurationMs,
+      ));
+      const limitA = clampNumber(Number.parseFloat(elements.jogLimitAInput.value), 1, JOG_CONFIG.maxForceGf);
+      const limitB = clampNumber(Number.parseFloat(elements.jogLimitBInput.value), 1, JOG_CONFIG.maxForceGf);
+      elements.jogPwmInput.value = String(pwm);
+      elements.jogDurationInput.value = String(durationMs);
+      elements.jogLimitAInput.value = limitA.toFixed(FORCE_CONFIG.inputPrecision);
+      elements.jogLimitBInput.value = limitB.toFixed(FORCE_CONFIG.inputPrecision);
+
+      const measuredA = state.latest?.pull_A;
+      const measuredB = state.latest?.pull_B;
+      if (!Number.isFinite(measuredA) || !Number.isFinite(measuredB)) {
+        setStatus("Jog refused: waiting for valid force readings");
+        return;
+      }
+      if (measuredA >= limitA || measuredB >= limitB) {
+        setStatus(`Jog refused: current force ${formatValue(measuredA)} / ${formatValue(measuredB)} gf is at the cutoff`);
+        return;
+      }
+
+      stopPathPlayback(false);
+      elements.jogButton.disabled = true;
+      await sendCommand(`jog ${axis} ${direction} ${pwm} ${durationMs} ${limitA.toFixed(3)} ${limitB.toFixed(3)}`);
+      const motion = axis === "common"
+        ? direction === "+" ? "both pull" : "both release"
+        : direction === "+" ? "A pull / B release" : "A release / B pull";
+      setStatus(`Jog pulse: ${axis} ${direction}, ${motion}, PWM ${pwm} for ${durationMs} ms`);
+      setTimeout(() => {
+        if (state.connected && !state.disconnecting) {
+          elements.jogButton.disabled = false;
+        }
+      }, durationMs + 250);
+    }
+
+    async function applyControllerSettings() {
+      const type = ["coupled", "independent", "bangbang", "tension"].includes(elements.controllerSelect.value)
+        ? elements.controllerSelect.value
+        : "coupled";
+      const gain = (input) => clampNumber(Number.parseFloat(input.value), 0, 100);
+      const pwm = (input) => Math.round(clampNumber(
+        Number.parseFloat(input.value),
+        1,
+        CONTROLLER_CONFIG.maxTunablePwm,
+      ));
+      const kp1 = gain(elements.controllerKp1Input);
+      const ki1 = gain(elements.controllerKi1Input);
+      const kd1 = gain(elements.controllerKd1Input);
+      const kp2 = gain(elements.controllerKp2Input);
+      const ki2 = gain(elements.controllerKi2Input);
+      const kd2 = gain(elements.controllerKd2Input);
+      const deadband = clampNumber(Number.parseFloat(elements.controllerDeadbandInput.value), 0, 1000);
+      const max1 = pwm(elements.controllerMax1Input);
+      const max2 = pwm(elements.controllerMax2Input);
+      const bangPull = pwm(elements.controllerBangPullInput);
+      const bangRelease = pwm(elements.controllerBangReleaseInput);
+
+      CONTROLLER_CONFIG.type = type;
+      Object.assign(CONTROLLER_CONFIG, {
+        kp1, ki1, kd1, kp2, ki2, kd2,
+        deadbandGf: deadband,
+        maxPwm1: max1,
+        maxPwm2: max2,
+        bangPullPwm: bangPull,
+        bangReleasePwm: bangRelease,
+      });
+      applyControllerConfigToInputs();
+      stopPathPlayback(false);
+      await sendCommand(
+        `control ${type} ${kp1} ${ki1} ${kd1} ${kp2} ${ki2} ${kd2} ${deadband} ${max1} ${max2} ${bangPull} ${bangRelease}`,
+      );
+      const description = type === "coupled" ? "Coupled Fc/Fd PID"
+        : type === "independent" ? "Independent A/B PID"
+        : type === "tension" ? "Preload + differential tension PI"
+        : "Bang-bang";
+      elements.controllerStatus.textContent = description;
+      setStatus(`${description} applied. Outputs stopped; press Force Start when ready.`);
+    }
+
     function currentForceSettings() {
       const limitA = clampNumber(Number.parseFloat(elements.forceLimitAInput.value), 0, FORCE_CONFIG.maxAllowedForceA);
       const limitB = clampNumber(Number.parseFloat(elements.forceLimitBInput.value), 0, FORCE_CONFIG.maxAllowedForceA);
-      const targetA = clampNumber(Number.parseFloat(elements.forceAInput.value), 0, limitA);
-      const targetB = clampNumber(Number.parseFloat(elements.forceBInput.value), 0, limitB);
       const minimumTautForce = clampNumber(
         Number.parseFloat(elements.minimumTautForceInput.value),
         0,
         Math.min(limitA, limitB),
       );
       const targetRamp = clampNumber(Number.parseFloat(elements.targetRampInput.value), 1, 500);
+      let targetA;
+      let targetB;
+
+      if (elements.controllerSelect.value === "tension") {
+        const preload = clampNumber(
+          Number.parseFloat(elements.preloadInput.value),
+          minimumTautForce,
+          Math.min(limitA, limitB),
+        );
+        const minimumDelta = Math.max(minimumTautForce - preload, preload - limitB);
+        const maximumDelta = Math.min(limitA - preload, preload - minimumTautForce);
+        const differential = clampNumber(
+          Number.parseFloat(elements.differentialInput.value),
+          minimumDelta,
+          maximumDelta,
+        );
+        targetA = preload + differential;
+        targetB = preload - differential;
+        elements.preloadInput.value = preload.toFixed(FORCE_CONFIG.inputPrecision);
+        elements.differentialInput.value = differential.toFixed(FORCE_CONFIG.inputPrecision);
+      } else {
+        targetA = clampNumber(Number.parseFloat(elements.forceAInput.value), 0, limitA);
+        targetB = clampNumber(Number.parseFloat(elements.forceBInput.value), 0, limitB);
+        elements.preloadInput.value = (0.5 * (targetA + targetB)).toFixed(FORCE_CONFIG.inputPrecision);
+        elements.differentialInput.value = (0.5 * (targetA - targetB)).toFixed(FORCE_CONFIG.inputPrecision);
+      }
 
       elements.forceLimitAInput.value = limitA.toFixed(FORCE_CONFIG.inputPrecision);
       elements.forceLimitBInput.value = limitB.toFixed(FORCE_CONFIG.inputPrecision);
@@ -1297,11 +1766,15 @@
       await sendCommand(`taut ${settings.minimumTautForce.toFixed(FORCE_CONFIG.commandPrecision)}`);
       await sendCommand(`ramp ${settings.targetRamp.toFixed(FORCE_CONFIG.commandPrecision)}`);
       await sendForceTargets(settings.targetA, settings.targetB, false);
-      setStatus(`Force settings sent: A ${settings.targetA.toFixed(FORCE_CONFIG.inputPrecision)} gf, B ${settings.targetB.toFixed(FORCE_CONFIG.inputPrecision)} gf, ramp ${settings.targetRamp.toFixed(FORCE_CONFIG.inputPrecision)} gf/s`);
+      const targetDescription = elements.controllerSelect.value === "tension"
+        ? `preload ${elements.preloadInput.value} gf, delta ${elements.differentialInput.value} gf -> A ${settings.targetA.toFixed(FORCE_CONFIG.inputPrecision)} / B ${settings.targetB.toFixed(FORCE_CONFIG.inputPrecision)} gf`
+        : `A ${settings.targetA.toFixed(FORCE_CONFIG.inputPrecision)} gf, B ${settings.targetB.toFixed(FORCE_CONFIG.inputPrecision)} gf`;
+      setStatus(`Force settings sent: ${targetDescription}, ramp ${settings.targetRamp.toFixed(FORCE_CONFIG.inputPrecision)} gf/s`);
     }
 
     async function startForceControl() {
       stopPathPlayback(false);
+      await applyControllerSettings();
       await applyForceSettings();
       await sendCommand("start");
       setStatus("Force control started");
@@ -1717,6 +2190,11 @@
     }
 
     function parseLine(line) {
+      if (line.startsWith("Motors stopped:")) {
+        setStatus(line);
+        return;
+      }
+
       if (line.startsWith("config:")) {
         handleConfigLine(line);
         return;
@@ -1739,9 +2217,21 @@
       const sample = {
         t: sampleTime,
         run_mode: Number.isFinite(fields.run_mode) ? fields.run_mode : last.run_mode,
+        controller_type: Number.isFinite(fields.controller_type) ? fields.controller_type : last.controller_type,
+        tension_state_A: Number.isFinite(fields.tension_state_A) ? fields.tension_state_A : last.tension_state_A,
+        tension_state_B: Number.isFinite(fields.tension_state_B) ? fields.tension_state_B : last.tension_state_B,
+        friction_pwm_A: Number.isFinite(fields.friction_pwm_A) ? fields.friction_pwm_A : last.friction_pwm_A,
+        friction_pwm_B: Number.isFinite(fields.friction_pwm_B) ? fields.friction_pwm_B : last.friction_pwm_B,
+        breakaway_pwm_A: Number.isFinite(fields.breakaway_pwm_A) ? fields.breakaway_pwm_A : last.breakaway_pwm_A,
+        breakaway_pwm_B: Number.isFinite(fields.breakaway_pwm_B) ? fields.breakaway_pwm_B : last.breakaway_pwm_B,
         enabled: Number.isFinite(fields.enabled) ? fields.enabled : last.enabled,
         selected_A: Number.isFinite(fields.selected_A) ? fields.selected_A : last.selected_A,
         selected_B: Number.isFinite(fields.selected_B) ? fields.selected_B : last.selected_B,
+        jog_active: Number.isFinite(fields.jog_active) ? fields.jog_active : last.jog_active,
+        jog_axis: Number.isFinite(fields.jog_axis) ? fields.jog_axis : last.jog_axis,
+        jog_direction: Number.isFinite(fields.jog_direction) ? fields.jog_direction : last.jog_direction,
+        jog_duration_ms: Number.isFinite(fields.jog_duration_ms) ? fields.jog_duration_ms : last.jog_duration_ms,
+        jog_remaining_ms: Number.isFinite(fields.jog_remaining_ms) ? fields.jog_remaining_ms : last.jog_remaining_ms,
         limit_A: Number.isFinite(fields.limit_A) ? fields.limit_A : last.limit_A,
         limit_B: Number.isFinite(fields.limit_B) ? fields.limit_B : last.limit_B,
         target_A: Number.isFinite(fields.target_A) ? fields.target_A : last.target_A,
@@ -1753,6 +2243,12 @@
         minimum_taut_force: Number.isFinite(fields.minimum_taut_force) ? fields.minimum_taut_force : last.minimum_taut_force,
         pull_A: Number.isFinite(fields.pull_A) ? fields.pull_A : Number.isFinite(fields.filtered_A) ? fields.filtered_A : last.pull_A,
         pull_B: Number.isFinite(fields.pull_B) ? fields.pull_B : Number.isFinite(fields.filtered_B) ? fields.filtered_B : last.pull_B,
+        common_force: Number.isFinite(fields.common_force) ? fields.common_force : last.common_force,
+        common_target: Number.isFinite(fields.common_target) ? fields.common_target : last.common_target,
+        differential_force: Number.isFinite(fields.differential_force) ? fields.differential_force : last.differential_force,
+        differential_target: Number.isFinite(fields.differential_target) ? fields.differential_target : last.differential_target,
+        common_control_pwm: Number.isFinite(fields.common_control_pwm) ? fields.common_control_pwm : last.common_control_pwm,
+        differential_control_pwm: Number.isFinite(fields.differential_control_pwm) ? fields.differential_control_pwm : last.differential_control_pwm,
         force_sum: Number.isFinite(fields.force_sum) ? fields.force_sum : last.force_sum,
         force_diff_B_minus_A: Number.isFinite(fields.force_diff_B_minus_A) ? fields.force_diff_B_minus_A : last.force_diff_B_minus_A,
         pwm_A: Number.isFinite(fields.pwm_A) ? fields.pwm_A : last.pwm_A,
@@ -2023,8 +2519,20 @@
       const runningB = enabled && latest.selected_B === 1;
       setBadge(elements.stateA, "running-a", runningA, latest.pwm_A ?? 0);
       setBadge(elements.stateB, "running-b", runningB, latest.pwm_B ?? 0);
+      if (latest.controller_type === 3 && enabled) {
+        const tensionStateName = (stateId) => stateId === 1 ? "STUCK"
+          : stateId === 2 ? "SLIPPING"
+          : stateId === 3 ? "SLACK"
+          : "NORMAL";
+        elements.stateA.textContent = tensionStateName(latest.tension_state_A);
+        elements.stateB.textContent = tensionStateName(latest.tension_state_B);
+      }
       if (latest.limit_release_A === 1) elements.stateA.textContent = "LIMIT RELEASE";
       if (latest.limit_release_B === 1) elements.stateB.textContent = "LIMIT RELEASE";
+      if (latest.jog_active === 1) {
+        elements.stateA.textContent = "JOG PULSE";
+        elements.stateB.textContent = "JOG PULSE";
+      }
     }
 
     function updateReadouts() {
@@ -2045,7 +2553,26 @@
       elements.integralBValue.textContent = formatValue(latest.integral_pwm_B);
       elements.dampingBValue.textContent = formatValue(latest.damping_pwm_B);
       elements.footerPwmB.textContent = formatPwm(latest.control_pwm_B);
+      elements.commonForceValue.textContent = `${formatValue(latest.common_force)} / ${formatValue(latest.common_target)} gf`;
+      elements.differentialForceValue.textContent = `${formatValue(latest.differential_force)} / ${formatValue(latest.differential_target)} gf`;
+      elements.commonControlValue.textContent = formatValue(latest.common_control_pwm);
+      elements.differentialControlValue.textContent = formatValue(latest.differential_control_pwm);
       elements.sampleCount.textContent = String(state.samples.length);
+      if (Number.isFinite(latest.controller_type)) {
+        elements.controllerStatus.textContent = latest.controller_type === 1
+          ? "independent A/B PID"
+          : latest.controller_type === 2
+            ? "bang-bang"
+            : latest.controller_type === 3
+              ? "preload + differential tension PI"
+              : "coupled Fc/Fd PID";
+      }
+      if (state.connected && !state.disconnecting) {
+        elements.jogButton.disabled = latest.jog_active === 1;
+        elements.jogButton.textContent = latest.jog_active === 1
+          ? `Pulsing ${Math.max(0, Math.round(latest.jog_remaining_ms ?? 0))} ms`
+          : "Pulse";
+      }
       updateMotorBadges(latest);
 
       if (state.rates.length === 0) {
@@ -2346,9 +2873,31 @@
       }
     });
 
+    document.addEventListener("visibilitychange", () => {
+      if (state.connected && !state.disconnecting) {
+        sendCommand("hb").catch((error) => setStatus(`Heartbeat failed: ${error.message}`));
+      }
+    });
+
     elements.startButton.addEventListener("click", startMotorTest);
     elements.stopButton.addEventListener("click", stopMotorTest);
     elements.applyButton.addEventListener("click", applyMotorSettings);
+    elements.jogButton.addEventListener("click", () => {
+      pulseJogTest().catch((error) => {
+        elements.jogButton.disabled = false;
+        setStatus(`Jog failed: ${error.message}`);
+      });
+    });
+    elements.controllerSelect.addEventListener("change", handleControllerTypeChange);
+    elements.preloadInput.addEventListener("input", () => {
+      state.tensionTargetInitialized = true;
+    });
+    elements.differentialInput.addEventListener("input", () => {
+      state.tensionTargetInitialized = true;
+    });
+    elements.applyControllerButton.addEventListener("click", () => {
+      applyControllerSettings().catch((error) => setStatus(`Controller update failed: ${error.message}`));
+    });
     elements.startForceButton.addEventListener("click", startForceControl);
     elements.applyForceButton.addEventListener("click", applyForceSettings);
     elements.pathFileInput.addEventListener("change", () => {
