@@ -235,6 +235,73 @@
       line-height: 1;
     }
 
+    .encoder-controls details,
+    .controller-controls details,
+    .state-space-editor {
+      grid-column: 1 / -1;
+      padding-top: 4px;
+      border-top: 1px solid var(--border);
+    }
+
+    .encoder-controls summary,
+    .controller-controls summary {
+      color: var(--muted);
+      font-size: 12px;
+      font-weight: 800;
+      cursor: pointer;
+    }
+
+    .encoder-calibration-note {
+      grid-column: 1 / -1;
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      flex-wrap: wrap;
+      padding: 10px 12px;
+      border: 1px solid var(--border);
+      border-radius: 9px;
+      background: #f8fafc;
+      color: var(--muted);
+      font-size: 12px;
+      line-height: 1.45;
+    }
+
+    .encoder-calibration-note strong { color: var(--ink); }
+    .encoder-calibration-note a { color: var(--focus); font-weight: 800; }
+    .encoder-calibration-status { color: var(--ok); font-weight: 800; }
+
+    .encoder-controls details[open],
+    .controller-controls details[open],
+    .state-space-editor {
+      display: grid;
+      grid-template-columns: repeat(8, minmax(100px, 1fr));
+      gap: 10px;
+    }
+
+    .encoder-controls details[open] summary,
+    .controller-controls details[open] summary {
+      grid-column: 1 / -1;
+    }
+
+    .state-space-heading {
+      grid-column: 1 / -1;
+      color: var(--ink);
+      font-size: 14px;
+      font-weight: 850;
+    }
+
+    .state-space-actions {
+      grid-column: 1 / -1;
+      display: flex;
+      gap: 10px;
+      flex-wrap: wrap;
+      align-items: center;
+    }
+
+    .state-space-setup-field {
+      grid-column: 1 / -1;
+    }
+
     .speed-field {
       grid-column: span 2;
     }
@@ -478,6 +545,12 @@
         grid-column: 1 / -1;
       }
 
+      .encoder-controls details[open],
+      .controller-controls details[open],
+      .state-space-editor {
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+      }
+
       .speed-field {
         grid-column: span 2;
       }
@@ -516,6 +589,12 @@
         grid-column: 1 / -1;
       }
 
+      .encoder-controls details[open],
+      .controller-controls details[open],
+      .state-space-editor {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+      }
+
       .content {
         padding: 12px;
       }
@@ -552,6 +631,12 @@
 
       .speed-row {
         grid-template-columns: 1fr 74px;
+      }
+
+      .encoder-controls details[open],
+      .controller-controls details[open],
+      .state-space-editor {
+        grid-template-columns: 1fr;
       }
 
       .metrics {
@@ -655,7 +740,70 @@
               <option value="independent">Independent A/B PID</option>
               <option value="bangbang">Bang-bang</option>
               <option value="tension">Preload + differential tension PI</option>
+              <option value="state">State-space LQI + observer</option>
             </select>
+          </div>
+          <div class="state-space-editor" id="stateSpaceEditor">
+            <div class="state-space-heading">State-space system parameters and gains</div>
+            <div class="encoder-calibration-note">
+              <strong>Required before Start:</strong>
+              <span>Every state-space parameter is editable here. Enter an identified SI-unit plant and designed Kx/Ki gains; blank or zero plant constants are intentionally rejected.</span>
+              <span>State x = [F1, F2, omega1, omega2, v] uses N, rad/s, and m/s. Physical input u is normalized -1 to +1, then limited by Max PWM.</span>
+              <span>The Force panel sets F1/F2 references, target ramp, minimum preload, and hard force limits.</span>
+              <span class="encoder-calibration-status" id="stateConfigStatus">Model and gains not configured</span>
+            </div>
+            <div class="field"><label for="stateEncoderCprAInput">Encoder A x4 counts/turn</label><input class="input" id="stateEncoderCprAInput" type="number" min="1" step="0.1" value="383.6" disabled></div>
+            <div class="field"><label for="stateEncoderCprBInput">Encoder B x4 counts/turn</label><input class="input" id="stateEncoderCprBInput" type="number" min="1" step="0.1" value="383.6" disabled></div>
+            <div class="field"><label for="stateEncoderSignASelect">Encoder A pull sign</label><select class="select" id="stateEncoderSignASelect" disabled><option value="1">Positive</option><option value="-1">Negative</option></select></div>
+            <div class="field"><label for="stateEncoderSignBSelect">Encoder B pull sign</label><select class="select" id="stateEncoderSignBSelect" disabled><option value="1">Positive</option><option value="-1">Negative</option></select></div>
+            <div class="field"><label for="stateK1Input">Spring k1 (N/m)</label><input class="input" id="stateK1Input" type="number" min="0" step="any" value="0" disabled></div>
+            <div class="field"><label for="stateK2Input">Spring k2 (N/m)</label><input class="input" id="stateK2Input" type="number" min="0" step="any" value="0" disabled></div>
+            <div class="field"><label for="stateRadiusInput">Winch r (m)</label><input class="input" id="stateRadiusInput" type="number" min="0" step="any" value="0" disabled></div>
+            <div class="field"><label for="stateJ1Input">Motor J1 (kg*m^2)</label><input class="input" id="stateJ1Input" type="number" min="0" step="any" value="0" disabled></div>
+            <div class="field"><label for="stateJ2Input">Motor J2 (kg*m^2)</label><input class="input" id="stateJ2Input" type="number" min="0" step="any" value="0" disabled></div>
+            <div class="field"><label for="stateKt1Input">Motor K1 (N*m/u)</label><input class="input" id="stateKt1Input" type="number" min="0" step="any" value="0" disabled></div>
+            <div class="field"><label for="stateKt2Input">Motor K2 (N*m/u)</label><input class="input" id="stateKt2Input" type="number" min="0" step="any" value="0" disabled></div>
+            <div class="field"><label for="stateB1Input">Motor b1 (N*m*s/rad)</label><input class="input" id="stateB1Input" type="number" min="0" step="any" value="0" disabled></div>
+            <div class="field"><label for="stateB2Input">Motor b2 (N*m*s/rad)</label><input class="input" id="stateB2Input" type="number" min="0" step="any" value="0" disabled></div>
+            <div class="field"><label for="stateMassInput">Body m (kg)</label><input class="input" id="stateMassInput" type="number" min="0" step="any" value="0" disabled></div>
+            <div class="field"><label for="stateBxInput">Body bx (N*s/m)</label><input class="input" id="stateBxInput" type="number" min="0" step="any" value="0" disabled></div>
+            <div class="field"><label for="stateObserverInput">Observer bandwidth (1/s)</label><input class="input" id="stateObserverInput" type="number" min="0" step="any" value="10" disabled></div>
+            <div class="field"><label for="stateForceFilterInput">Force-rate filter alpha</label><input class="input" id="stateForceFilterInput" type="number" min="0" max="1" step="0.01" value="0.15" disabled></div>
+            <div class="field"><label for="stateVelocityFilterInput">Encoder-velocity filter alpha</label><input class="input" id="stateVelocityFilterInput" type="number" min="0" max="1" step="0.01" value="0.2" disabled></div>
+            <div class="field"><label for="statePwmSlewInput">PWM slew (PWM/s)</label><input class="input" id="statePwmSlewInput" type="number" min="0.1" max="10000" step="any" value="80" disabled></div>
+            <div class="field"><label for="stateKx11Input">Kx[1,F1]</label><input class="input" id="stateKx11Input" type="number" step="any" value="0" disabled></div>
+            <div class="field"><label for="stateKx12Input">Kx[1,F2]</label><input class="input" id="stateKx12Input" type="number" step="any" value="0" disabled></div>
+            <div class="field"><label for="stateKx13Input">Kx[1,omega1]</label><input class="input" id="stateKx13Input" type="number" step="any" value="0" disabled></div>
+            <div class="field"><label for="stateKx14Input">Kx[1,omega2]</label><input class="input" id="stateKx14Input" type="number" step="any" value="0" disabled></div>
+            <div class="field"><label for="stateKx15Input">Kx[1,v]</label><input class="input" id="stateKx15Input" type="number" step="any" value="0" disabled></div>
+            <div class="field"><label for="stateKx21Input">Kx[2,F1]</label><input class="input" id="stateKx21Input" type="number" step="any" value="0" disabled></div>
+            <div class="field"><label for="stateKx22Input">Kx[2,F2]</label><input class="input" id="stateKx22Input" type="number" step="any" value="0" disabled></div>
+            <div class="field"><label for="stateKx23Input">Kx[2,omega1]</label><input class="input" id="stateKx23Input" type="number" step="any" value="0" disabled></div>
+            <div class="field"><label for="stateKx24Input">Kx[2,omega2]</label><input class="input" id="stateKx24Input" type="number" step="any" value="0" disabled></div>
+            <div class="field"><label for="stateKx25Input">Kx[2,v]</label><input class="input" id="stateKx25Input" type="number" step="any" value="0" disabled></div>
+            <div class="field"><label for="stateKi11Input">Ki[1,1]</label><input class="input" id="stateKi11Input" type="number" step="any" value="0" disabled></div>
+            <div class="field"><label for="stateKi12Input">Ki[1,2]</label><input class="input" id="stateKi12Input" type="number" step="any" value="0" disabled></div>
+            <div class="field"><label for="stateKi21Input">Ki[2,1]</label><input class="input" id="stateKi21Input" type="number" step="any" value="0" disabled></div>
+            <div class="field"><label for="stateKi22Input">Ki[2,2]</label><input class="input" id="stateKi22Input" type="number" step="any" value="0" disabled></div>
+            <div class="field"><label for="stateSlackInput">Slack threshold (gf)</label><input class="input" id="stateSlackInput" type="number" min="0" step="any" value="5" disabled></div>
+            <div class="field"><label for="stateRecoverInput">Recover threshold (gf)</label><input class="input" id="stateRecoverInput" type="number" min="0" step="any" value="15" disabled></div>
+            <div class="field"><label for="stateRetensionInput">Kret (u/gf)</label><input class="input" id="stateRetensionInput" type="number" min="0" step="any" value="0.02" disabled></div>
+            <div class="field"><label for="stateIntegralLimitInput">Integral limit (N*s)</label><input class="input" id="stateIntegralLimitInput" type="number" min="0" step="any" value="1" disabled></div>
+            <div class="field"><label for="stateMaxPwmInput">Max PWM (hardware max 255)</label><input class="input" id="stateMaxPwmInput" type="number" min="1" max="255" step="1" value="25" disabled></div>
+            <div class="field state-space-setup-field">
+              <label for="stateSetupNameInput">Setup name</label>
+              <input class="input" id="stateSetupNameInput" type="text" maxlength="120" value="My state-space setup">
+            </div>
+            <div class="field state-space-setup-field">
+              <label for="importStateSetupInput">Import setup JSON (fills the UI only)</label>
+              <input class="file-input" id="importStateSetupInput" type="file" accept=".json,application/json">
+            </div>
+            <div class="state-space-actions">
+              <button class="button" id="applyStateButton" type="button" disabled>Apply state-space setup</button>
+              <button class="button start" id="startStateButton" type="button" disabled>Start state-space control</button>
+              <button class="button" id="exportStateSetupButton" type="button">Export setup</button>
+              <span class="encoder-calibration-status" id="stateSetupStorageStatus">Autosaves after edits</span>
+            </div>
           </div>
           <div class="field" data-pid-setting>
             <label for="controllerKp1Input" id="controllerKp1Label">Fc Kp</label>
@@ -681,7 +829,7 @@
             <label for="controllerKd2Input" id="controllerKd2Label">Fd Kd</label>
             <input class="input" id="controllerKd2Input" type="number" min="0" max="100" step="0.01" value="0.08" disabled>
           </div>
-          <div class="field">
+          <div class="field" data-pid-setting>
             <label for="controllerDeadbandInput">Tolerance (gf)</label>
             <input class="input" id="controllerDeadbandInput" type="number" min="0" max="1000" step="0.5" value="1" disabled>
           </div>
@@ -745,6 +893,77 @@
           <button class="button" id="applyForceButton" type="button" disabled>Apply</button>
         </div>
 
+        <div class="force-controls encoder-controls">
+          <div class="panel-title">Encoder differential</div>
+          <div class="encoder-calibration-note">
+            <strong>Before Start:</strong>
+            <span>A/B use the verified hardware value of 383.6 x4 counts per output-shaft turn.</span>
+            <a href="encoder_plotter.html" target="_blank" rel="noopener">Open verification page</a>
+            <span class="encoder-calibration-status" id="encoderCalibrationStatus">Firmware scale pending</span>
+            <span>Start captures the current position. Offset 0 holds still; after Start, enter a small nonzero differential offset and click Update targets to request motion.</span>
+            <span>All encoder tuning fields accept finite nonnegative values without hidden ceilings. Max PWM alone is capped by the board's reported 8-bit hardware limit.</span>
+          </div>
+          <div class="field">
+            <label for="encoderModeSelect">Layers</label>
+            <select class="select" id="encoderModeSelect" disabled>
+              <option value="encoder">Inner only</option>
+              <option value="cascade">Inner + force outer</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="encoderCprAInput">A x4 counts/winch turn</label>
+            <input class="input" id="encoderCprAInput" type="number" min="1" step="0.1" value="383.6" disabled>
+          </div>
+          <div class="field">
+            <label for="encoderCprBInput">B x4 counts/winch turn</label>
+            <input class="input" id="encoderCprBInput" type="number" min="1" step="0.1" value="383.6" disabled>
+          </div>
+          <div class="field">
+            <label for="encoderSignASelect">A pull count</label>
+            <select class="select" id="encoderSignASelect" disabled>
+              <option value="1">Positive</option>
+              <option value="-1">Negative</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="encoderSignBSelect">B pull count</label>
+            <select class="select" id="encoderSignBSelect" disabled>
+              <option value="1">Positive</option>
+              <option value="-1">Negative</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="encoderOffsetInput">Differential offset (turn)</label>
+            <input class="input" id="encoderOffsetInput" type="number" min="-0.25" max="0.25" step="0.001" value="0" disabled>
+          </div>
+          <div class="field" data-encoder-outer>
+            <label for="encoderForceInput">Target F_A-F_B (gf)</label>
+            <input class="input" id="encoderForceInput" type="number" step="any" value="0" disabled>
+          </div>
+          <div class="field">
+            <label for="encoderForceLimitInput">Safety force cutoff (gf)</label>
+            <input class="input" id="encoderForceLimitInput" type="number" min="0" step="any" value="300" disabled>
+          </div>
+          <details>
+            <summary>Loop tuning</summary>
+            <div class="field"><label for="encoderCommonKpInput">Common Kp</label><input class="input" id="encoderCommonKpInput" type="number" min="0" step="any" value="2000" disabled></div>
+            <div class="field"><label for="encoderCommonKdInput">Common Kd</label><input class="input" id="encoderCommonKdInput" type="number" min="0" step="0.1" value="2" disabled></div>
+            <div class="field"><label for="encoderDiffKpInput">Diff Kp</label><input class="input" id="encoderDiffKpInput" type="number" min="0" step="any" value="2000" disabled></div>
+            <div class="field"><label for="encoderDiffKdInput">Diff Kd</label><input class="input" id="encoderDiffKdInput" type="number" min="0" step="0.1" value="2" disabled></div>
+            <div class="field"><label for="encoderDeadbandInput">Deadband (turn)</label><input class="input" id="encoderDeadbandInput" type="number" min="0" step="any" value="0.001" disabled></div>
+            <div class="field"><label for="encoderMaxPwmInput">Max PWM (0-<span id="encoderPwmLimitValue">255</span>)</label><input class="input" id="encoderMaxPwmInput" type="number" min="0" max="255" step="1" value="35" disabled></div>
+            <div class="field"><label for="encoderTargetRateInput">Diff rate (turn/s)</label><input class="input" id="encoderTargetRateInput" type="number" min="0" step="any" value="0.1" disabled></div>
+            <div class="field"><label for="encoderMaxOffsetInput">Max offset (turn)</label><input class="input" id="encoderMaxOffsetInput" type="number" min="0" step="any" value="0.25" disabled></div>
+            <div class="field" data-encoder-outer><label for="encoderOuterKpInput">Outer Kp (turn/gf)</label><input class="input" id="encoderOuterKpInput" type="number" min="0" step="any" value="0.0005" disabled></div>
+            <div class="field" data-encoder-outer><label for="encoderOuterKiInput">Outer Ki (turn/(gf·s))</label><input class="input" id="encoderOuterKiInput" type="number" min="0" step="any" value="0.0001" disabled></div>
+            <div class="field" data-encoder-outer><label for="encoderOuterRateInput">Outer rate (turn/s)</label><input class="input" id="encoderOuterRateInput" type="number" min="0" step="any" value="0.02" disabled></div>
+            <div class="field" data-encoder-outer><label for="encoderOuterDirectionSelect">Outer direction</label><select class="select" id="encoderOuterDirectionSelect" disabled><option value="1">Positive</option><option value="-1">Negative</option></select></div>
+          </details>
+          <button class="button start" id="startEncoderButton" type="button" disabled>Start inner loop</button>
+          <button class="button" id="updateEncoderTargetButton" type="button" disabled>Update targets</button>
+          <button class="button" id="applyEncoderButton" type="button" disabled>Apply setup (stops)</button>
+        </div>
+
         <div class="path-controls">
           <div class="panel-title">Path</div>
           <div class="field">
@@ -799,6 +1018,10 @@
               <div class="metric-label"><span>Damping PWM</span><span class="unit">cmd</span></div>
               <div class="metric-value" id="dampingAValue">0</div>
             </div>
+            <div class="metric">
+              <div class="metric-label"><span>Encoder</span><span class="unit">turn / count</span></div>
+              <div class="metric-value" id="encoderAValue">--</div>
+            </div>
           </div>
         </article>
 
@@ -839,6 +1062,10 @@
               <div class="metric-label"><span>Damping PWM</span><span class="unit">cmd</span></div>
               <div class="metric-value" id="dampingBValue">0</div>
             </div>
+            <div class="metric">
+              <div class="metric-label"><span>Encoder</span><span class="unit">turn / count</span></div>
+              <div class="metric-value" id="encoderBValue">--</div>
+            </div>
           </div>
         </article>
       </aside>
@@ -862,6 +1089,12 @@
             <span>Fd measured/target: <strong id="differentialForceValue">--</strong></span>
             <span>Uc: <strong id="commonControlValue">--</strong></span>
             <span>Ud: <strong id="differentialControlValue">--</strong></span>
+            <span>Encoder common: <strong id="encoderCommonValue">--</strong></span>
+            <span>Encoder differential: <strong id="encoderDifferentialValue">--</strong></span>
+            <span>Outer F_A-F_B: <strong id="encoderForceValue">--</strong></span>
+            <span>State v-hat: <strong id="stateVelocityValue">--</strong></span>
+            <span>State u A/B: <strong id="stateCommandValue">--</strong></span>
+            <span>State z A/B: <strong id="stateIntegralValue">--</strong></span>
           </div>
         </div>
       </section>
@@ -932,6 +1165,63 @@
       calibrationSavedB: false,
     };
 
+    const STATE_SPACE_CONFIG = {
+      springK1: 0,
+      springK2: 0,
+      radius: 0,
+      inertiaJ1: 0,
+      inertiaJ2: 0,
+      torqueK1: 0,
+      torqueK2: 0,
+      dampingB1: 0,
+      dampingB2: 0,
+      mass: 0,
+      bodyDamping: 0,
+      observerBandwidth: 10,
+      forceRateFilterAlpha: 0.15,
+      encoderVelocityFilterAlpha: 0.2,
+      pwmSlewPerSecond: 80,
+      kx1: [0, 0, 0, 0, 0],
+      kx2: [0, 0, 0, 0, 0],
+      ki: [0, 0, 0, 0],
+      slackForceGf: 5,
+      recoverForceGf: 15,
+      retensionGainPerGf: 0.02,
+      integralLimitNewtonSeconds: 1,
+      maxPwm: 25,
+      pwmLimit: 255,
+      modelConfigured: false,
+      gainsConfigured: false,
+    };
+
+    const ENCODER_CONFIG = {
+      countsPerTurnA: 383.6,
+      countsPerTurnB: 383.6,
+      countSignA: -1,
+      countSignB: 1,
+      commonKp: 2000,
+      commonKd: 2,
+      differentialKp: 2000,
+      differentialKd: 2,
+      deadbandTurns: 0.001,
+      maxPwm: 35,
+      targetRateTurnsPerSecond: 0.1,
+      maximumOffsetTurns: 0.25,
+      outerKp: 0.0005,
+      outerKi: 0.0001,
+      outerRateTurnsPerSecond: 0.02,
+      outerDirection: 1,
+      forceLimitGf: 300,
+    };
+    const ENCODER_LIMITS = {
+      maxPwm: 255,
+    };
+    const ENCODER_CALIBRATION_STORAGE_KEY = "spirobs.encoderCalibration.v1";
+    const STATE_SPACE_SETUP_STORAGE_KEY = "spirobs.stateSpaceSetup.v1";
+    const STATE_SPACE_SETUP_SCHEMA = "spirobs-state-space-setup";
+    const STATE_SPACE_SETUP_VERSION = 1;
+    const STATE_SPACE_HARDWARE_PWM_LIMIT = 255;
+
     const SAMPLE_FORCE_PATH = {
       name: "packing reaching wrapping grasping",
       units: "gf",
@@ -952,6 +1242,10 @@
       sensorASclPin: 26,
       sensorBSdaPin: 17,
       sensorBSclPin: 18,
+      encoderAChannelAPin: 34,
+      encoderAChannelBPin: 35,
+      encoderBChannelAPin: 27,
+      encoderBChannelBPin: 33,
     };
 
     const CHART_CONFIG = {
@@ -1015,6 +1309,8 @@
       pathLastTargetB: 0,
       pathSending: false,
       tensionTargetInitialized: false,
+      browserStateSpaceSetup: null,
+      stateSetupAutosaveTimer: null,
     };
 
     const elements = {
@@ -1057,6 +1353,48 @@
       controllerMax1Label: document.querySelector("#controllerMax1Label"),
       controllerMax2Label: document.querySelector("#controllerMax2Label"),
       applyControllerButton: document.querySelector("#applyControllerButton"),
+      stateConfigStatus: document.querySelector("#stateConfigStatus"),
+      stateEncoderCprAInput: document.querySelector("#stateEncoderCprAInput"),
+      stateEncoderCprBInput: document.querySelector("#stateEncoderCprBInput"),
+      stateEncoderSignASelect: document.querySelector("#stateEncoderSignASelect"),
+      stateEncoderSignBSelect: document.querySelector("#stateEncoderSignBSelect"),
+      stateK1Input: document.querySelector("#stateK1Input"),
+      stateK2Input: document.querySelector("#stateK2Input"),
+      stateRadiusInput: document.querySelector("#stateRadiusInput"),
+      stateJ1Input: document.querySelector("#stateJ1Input"),
+      stateJ2Input: document.querySelector("#stateJ2Input"),
+      stateKt1Input: document.querySelector("#stateKt1Input"),
+      stateKt2Input: document.querySelector("#stateKt2Input"),
+      stateB1Input: document.querySelector("#stateB1Input"),
+      stateB2Input: document.querySelector("#stateB2Input"),
+      stateMassInput: document.querySelector("#stateMassInput"),
+      stateBxInput: document.querySelector("#stateBxInput"),
+      stateObserverInput: document.querySelector("#stateObserverInput"),
+      stateForceFilterInput: document.querySelector("#stateForceFilterInput"),
+      stateVelocityFilterInput: document.querySelector("#stateVelocityFilterInput"),
+      statePwmSlewInput: document.querySelector("#statePwmSlewInput"),
+      stateKxInputs: [
+        document.querySelector("#stateKx11Input"), document.querySelector("#stateKx12Input"),
+        document.querySelector("#stateKx13Input"), document.querySelector("#stateKx14Input"),
+        document.querySelector("#stateKx15Input"), document.querySelector("#stateKx21Input"),
+        document.querySelector("#stateKx22Input"), document.querySelector("#stateKx23Input"),
+        document.querySelector("#stateKx24Input"), document.querySelector("#stateKx25Input"),
+      ],
+      stateKiInputs: [
+        document.querySelector("#stateKi11Input"), document.querySelector("#stateKi12Input"),
+        document.querySelector("#stateKi21Input"), document.querySelector("#stateKi22Input"),
+      ],
+      stateSlackInput: document.querySelector("#stateSlackInput"),
+      stateRecoverInput: document.querySelector("#stateRecoverInput"),
+      stateRetensionInput: document.querySelector("#stateRetensionInput"),
+      stateIntegralLimitInput: document.querySelector("#stateIntegralLimitInput"),
+      stateMaxPwmInput: document.querySelector("#stateMaxPwmInput"),
+      applyStateButton: document.querySelector("#applyStateButton"),
+      startStateButton: document.querySelector("#startStateButton"),
+      stateSetupNameInput: document.querySelector("#stateSetupNameInput"),
+      importStateSetupInput: document.querySelector("#importStateSetupInput"),
+      exportStateSetupButton: document.querySelector("#exportStateSetupButton"),
+      stateSetupStorageStatus: document.querySelector("#stateSetupStorageStatus"),
       startForceButton: document.querySelector("#startForceButton"),
       applyForceButton: document.querySelector("#applyForceButton"),
       forceAInput: document.querySelector("#forceAInput"),
@@ -1067,6 +1405,31 @@
       targetRampInput: document.querySelector("#targetRampInput"),
       forceLimitAInput: document.querySelector("#forceLimitAInput"),
       forceLimitBInput: document.querySelector("#forceLimitBInput"),
+      encoderModeSelect: document.querySelector("#encoderModeSelect"),
+      encoderCprAInput: document.querySelector("#encoderCprAInput"),
+      encoderCprBInput: document.querySelector("#encoderCprBInput"),
+      encoderSignASelect: document.querySelector("#encoderSignASelect"),
+      encoderSignBSelect: document.querySelector("#encoderSignBSelect"),
+      encoderOffsetInput: document.querySelector("#encoderOffsetInput"),
+      encoderForceInput: document.querySelector("#encoderForceInput"),
+      encoderForceLimitInput: document.querySelector("#encoderForceLimitInput"),
+      encoderCommonKpInput: document.querySelector("#encoderCommonKpInput"),
+      encoderCommonKdInput: document.querySelector("#encoderCommonKdInput"),
+      encoderDiffKpInput: document.querySelector("#encoderDiffKpInput"),
+      encoderDiffKdInput: document.querySelector("#encoderDiffKdInput"),
+      encoderDeadbandInput: document.querySelector("#encoderDeadbandInput"),
+      encoderMaxPwmInput: document.querySelector("#encoderMaxPwmInput"),
+      encoderPwmLimitValue: document.querySelector("#encoderPwmLimitValue"),
+      encoderTargetRateInput: document.querySelector("#encoderTargetRateInput"),
+      encoderMaxOffsetInput: document.querySelector("#encoderMaxOffsetInput"),
+      encoderOuterKpInput: document.querySelector("#encoderOuterKpInput"),
+      encoderOuterKiInput: document.querySelector("#encoderOuterKiInput"),
+      encoderOuterRateInput: document.querySelector("#encoderOuterRateInput"),
+      encoderOuterDirectionSelect: document.querySelector("#encoderOuterDirectionSelect"),
+      encoderCalibrationStatus: document.querySelector("#encoderCalibrationStatus"),
+      startEncoderButton: document.querySelector("#startEncoderButton"),
+      updateEncoderTargetButton: document.querySelector("#updateEncoderTargetButton"),
+      applyEncoderButton: document.querySelector("#applyEncoderButton"),
       pathFileInput: document.querySelector("#pathFileInput"),
       playPathButton: document.querySelector("#playPathButton"),
       pausePathButton: document.querySelector("#pausePathButton"),
@@ -1090,6 +1453,7 @@
       pwmAValue: document.querySelector("#pwmAValue"),
       integralAValue: document.querySelector("#integralAValue"),
       dampingAValue: document.querySelector("#dampingAValue"),
+      encoderAValue: document.querySelector("#encoderAValue"),
       unfilteredBValue: document.querySelector("#unfilteredBValue"),
       filteredBValue: document.querySelector("#filteredBValue"),
       absBValue: document.querySelector("#absBValue"),
@@ -1097,6 +1461,7 @@
       pwmBValue: document.querySelector("#pwmBValue"),
       integralBValue: document.querySelector("#integralBValue"),
       dampingBValue: document.querySelector("#dampingBValue"),
+      encoderBValue: document.querySelector("#encoderBValue"),
       sampleCount: document.querySelector("#sampleCount"),
       sampleRate: document.querySelector("#sampleRate"),
       windowLabel: document.querySelector("#windowLabel"),
@@ -1106,6 +1471,12 @@
       differentialForceValue: document.querySelector("#differentialForceValue"),
       commonControlValue: document.querySelector("#commonControlValue"),
       differentialControlValue: document.querySelector("#differentialControlValue"),
+      encoderCommonValue: document.querySelector("#encoderCommonValue"),
+      encoderDifferentialValue: document.querySelector("#encoderDifferentialValue"),
+      encoderForceValue: document.querySelector("#encoderForceValue"),
+      stateVelocityValue: document.querySelector("#stateVelocityValue"),
+      stateCommandValue: document.querySelector("#stateCommandValue"),
+      stateIntegralValue: document.querySelector("#stateIntegralValue"),
       calibrationStatus: document.querySelector("#calibrationStatus"),
       controllerStatus: document.querySelector("#controllerStatus"),
       seriesToggles: document.querySelector("#seriesToggles"),
@@ -1126,6 +1497,22 @@
       return Number.isFinite(value) ? Math.max(0, value) : 0;
     }
 
+    function readFiniteInput(element, label) {
+      const value = Number.parseFloat(element.value);
+      if (!Number.isFinite(value)) {
+        throw new Error(`${label} must be a finite number`);
+      }
+      return value;
+    }
+
+    function readNonnegativeInput(element, label) {
+      const value = readFiniteInput(element, label);
+      if (value < 0) {
+        throw new Error(`${label} must be nonnegative`);
+      }
+      return value;
+    }
+
     function formatValue(value) {
       return Number.isFinite(value) ? value.toFixed(3) : "--";
     }
@@ -1135,8 +1522,8 @@
     }
 
     function updatePinLabels() {
-      elements.pinsA.textContent = `PWM D${PIN_CONFIG.motorAPwmPin} / DIR D${PIN_CONFIG.motorADirPin} / SDA D${PIN_CONFIG.sensorASdaPin} / SCL D${PIN_CONFIG.sensorASclPin}`;
-      elements.pinsB.textContent = `PWM D${PIN_CONFIG.motorBPwmPin} / DIR D${PIN_CONFIG.motorBDirPin} / SDA D${PIN_CONFIG.sensorBSdaPin} / SCL D${PIN_CONFIG.sensorBSclPin}`;
+      elements.pinsA.textContent = `PWM D${PIN_CONFIG.motorAPwmPin} / DIR D${PIN_CONFIG.motorADirPin} / ENC D${PIN_CONFIG.encoderAChannelAPin},D${PIN_CONFIG.encoderAChannelBPin} / SDA D${PIN_CONFIG.sensorASdaPin} / SCL D${PIN_CONFIG.sensorASclPin}`;
+      elements.pinsB.textContent = `PWM D${PIN_CONFIG.motorBPwmPin} / DIR D${PIN_CONFIG.motorBDirPin} / ENC D${PIN_CONFIG.encoderBChannelAPin},D${PIN_CONFIG.encoderBChannelBPin} / SDA D${PIN_CONFIG.sensorBSdaPin} / SCL D${PIN_CONFIG.sensorBSclPin}`;
     }
 
     function applyMotorConfigToInputs(resetValues = false) {
@@ -1230,14 +1617,15 @@
       const type = elements.controllerSelect.value;
       const bangBang = type === "bangbang";
       const tension = type === "tension";
+      const stateSpace = type === "state";
       document.querySelectorAll("[data-pid-setting]").forEach((element) => {
-        element.hidden = bangBang;
+        element.hidden = bangBang || stateSpace;
       });
       document.querySelectorAll("[data-derivative-setting]").forEach((element) => {
         element.hidden = bangBang || tension;
       });
       document.querySelectorAll("[data-bang-setting]").forEach((element) => {
-        element.hidden = !bangBang && !tension;
+        element.hidden = stateSpace || (!bangBang && !tension);
       });
       document.querySelectorAll("[data-tension-note], [data-tension-target]").forEach((element) => {
         element.hidden = !tension;
@@ -1245,6 +1633,9 @@
       document.querySelectorAll("[data-cable-target]").forEach((element) => {
         element.hidden = tension;
       });
+      elements.applyControllerButton.textContent = stateSpace
+        ? "Apply state controller"
+        : "Apply controller";
 
       const set1 = type === "coupled" ? "Fc" : "A";
       const set2 = type === "coupled" ? "Fd" : "B";
@@ -1287,7 +1678,8 @@
         }
       }
       updateControllerParameterUi();
-      const description = tension ? "Preload + differential tension PI"
+      const description = elements.controllerSelect.value === "state" ? "State-space LQI + observer"
+        : tension ? "Preload + differential tension PI"
         : elements.controllerSelect.value === "independent" ? "Independent A/B PID"
         : elements.controllerSelect.value === "bangbang" ? "Bang-bang"
         : "Coupled Fc/Fd PID";
@@ -1295,7 +1687,9 @@
     }
 
     function applyControllerConfigToInputs() {
-      elements.controllerSelect.value = CONTROLLER_CONFIG.type;
+      if (elements.controllerSelect.value !== "state") {
+        elements.controllerSelect.value = CONTROLLER_CONFIG.type;
+      }
       elements.controllerKp1Input.value = String(CONTROLLER_CONFIG.kp1);
       elements.controllerKi1Input.value = String(CONTROLLER_CONFIG.ki1);
       elements.controllerKd1Input.value = String(CONTROLLER_CONFIG.kd1);
@@ -1316,6 +1710,426 @@
         input.max = String(CONTROLLER_CONFIG.maxTunablePwm);
       }
       updateControllerParameterUi();
+    }
+
+    function stateSpaceInputs() {
+      return [
+        elements.stateEncoderCprAInput, elements.stateEncoderCprBInput,
+        elements.stateEncoderSignASelect, elements.stateEncoderSignBSelect,
+        elements.stateK1Input, elements.stateK2Input, elements.stateRadiusInput,
+        elements.stateJ1Input, elements.stateJ2Input,
+        elements.stateKt1Input, elements.stateKt2Input,
+        elements.stateB1Input, elements.stateB2Input,
+        elements.stateMassInput, elements.stateBxInput,
+        elements.stateObserverInput, elements.stateForceFilterInput,
+        elements.stateVelocityFilterInput, elements.statePwmSlewInput,
+        ...elements.stateKxInputs, ...elements.stateKiInputs,
+        elements.stateSlackInput, elements.stateRecoverInput,
+        elements.stateRetensionInput, elements.stateIntegralLimitInput,
+        elements.stateMaxPwmInput,
+      ];
+    }
+
+    function applyStateSpaceConfigToInputs() {
+      elements.stateK1Input.value = String(STATE_SPACE_CONFIG.springK1);
+      elements.stateK2Input.value = String(STATE_SPACE_CONFIG.springK2);
+      elements.stateRadiusInput.value = String(STATE_SPACE_CONFIG.radius);
+      elements.stateJ1Input.value = String(STATE_SPACE_CONFIG.inertiaJ1);
+      elements.stateJ2Input.value = String(STATE_SPACE_CONFIG.inertiaJ2);
+      elements.stateKt1Input.value = String(STATE_SPACE_CONFIG.torqueK1);
+      elements.stateKt2Input.value = String(STATE_SPACE_CONFIG.torqueK2);
+      elements.stateB1Input.value = String(STATE_SPACE_CONFIG.dampingB1);
+      elements.stateB2Input.value = String(STATE_SPACE_CONFIG.dampingB2);
+      elements.stateMassInput.value = String(STATE_SPACE_CONFIG.mass);
+      elements.stateBxInput.value = String(STATE_SPACE_CONFIG.bodyDamping);
+      elements.stateObserverInput.value = String(STATE_SPACE_CONFIG.observerBandwidth);
+      elements.stateForceFilterInput.value = String(STATE_SPACE_CONFIG.forceRateFilterAlpha);
+      elements.stateVelocityFilterInput.value = String(STATE_SPACE_CONFIG.encoderVelocityFilterAlpha);
+      elements.statePwmSlewInput.value = String(STATE_SPACE_CONFIG.pwmSlewPerSecond);
+      [...STATE_SPACE_CONFIG.kx1, ...STATE_SPACE_CONFIG.kx2]
+        .forEach((value, index) => { elements.stateKxInputs[index].value = String(value); });
+      STATE_SPACE_CONFIG.ki
+        .forEach((value, index) => { elements.stateKiInputs[index].value = String(value); });
+      elements.stateSlackInput.value = String(STATE_SPACE_CONFIG.slackForceGf);
+      elements.stateRecoverInput.value = String(STATE_SPACE_CONFIG.recoverForceGf);
+      elements.stateRetensionInput.value = String(STATE_SPACE_CONFIG.retensionGainPerGf);
+      elements.stateIntegralLimitInput.value = String(STATE_SPACE_CONFIG.integralLimitNewtonSeconds);
+      elements.stateMaxPwmInput.value = String(STATE_SPACE_CONFIG.maxPwm);
+      elements.stateMaxPwmInput.max = String(STATE_SPACE_CONFIG.pwmLimit);
+      elements.stateConfigStatus.textContent =
+        STATE_SPACE_CONFIG.modelConfigured && STATE_SPACE_CONFIG.gainsConfigured
+          ? "Firmware reports model and gains ready"
+          : "Model and gains not configured";
+    }
+
+    function currentStateSpaceSettings() {
+      const positive = (input, label) => {
+        const value = readFiniteInput(input, label);
+        if (value <= 0) throw new Error(`${label} must be greater than zero`);
+        return value;
+      };
+      const springK1 = positive(elements.stateK1Input, "Spring k1");
+      const springK2 = positive(elements.stateK2Input, "Spring k2");
+      const radius = positive(elements.stateRadiusInput, "Winch radius");
+      const inertiaJ1 = positive(elements.stateJ1Input, "Motor J1");
+      const inertiaJ2 = positive(elements.stateJ2Input, "Motor J2");
+      const torqueK1 = positive(elements.stateKt1Input, "Motor K1");
+      const torqueK2 = positive(elements.stateKt2Input, "Motor K2");
+      const dampingB1 = readNonnegativeInput(elements.stateB1Input, "Motor b1");
+      const dampingB2 = readNonnegativeInput(elements.stateB2Input, "Motor b2");
+      const mass = positive(elements.stateMassInput, "Body mass");
+      const bodyDamping = readNonnegativeInput(elements.stateBxInput, "Body damping");
+      const observerBandwidth = readNonnegativeInput(elements.stateObserverInput, "Observer bandwidth");
+      const forceRateFilterAlpha = clampNumber(
+        readFiniteInput(elements.stateForceFilterInput, "Force-rate filter alpha"), 0, 1);
+      const encoderVelocityFilterAlpha = clampNumber(
+        readFiniteInput(elements.stateVelocityFilterInput, "Encoder-velocity filter alpha"), 0, 1);
+      const pwmSlewPerSecond = clampNumber(
+        readFiniteInput(elements.statePwmSlewInput, "PWM slew"), 0.1, 10000);
+      const stateGainValues = elements.stateKxInputs
+        .map((input, index) => readFiniteInput(input, `Kx coefficient ${index + 1}`));
+      const kx1 = stateGainValues.slice(0, 5);
+      const kx2 = stateGainValues.slice(5, 10);
+      const ki = elements.stateKiInputs
+        .map((input, index) => readFiniteInput(input, `Ki coefficient ${index + 1}`));
+      const slackForceGf = readNonnegativeInput(elements.stateSlackInput, "Slack threshold");
+      const recoverForceGf = readNonnegativeInput(elements.stateRecoverInput, "Recovery threshold");
+      if (recoverForceGf <= slackForceGf) {
+        throw new Error("Recovery threshold must be greater than slack threshold");
+      }
+      const retensionGainPerGf = readNonnegativeInput(elements.stateRetensionInput, "Retension gain");
+      const integralLimitNewtonSeconds = readNonnegativeInput(elements.stateIntegralLimitInput, "Integral limit");
+      const maxPwm = Math.round(clampNumber(
+        readFiniteInput(elements.stateMaxPwmInput, "State max PWM"),
+        1,
+        STATE_SPACE_CONFIG.pwmLimit,
+      ));
+
+      Object.assign(STATE_SPACE_CONFIG, {
+        springK1, springK2, radius, inertiaJ1, inertiaJ2, torqueK1, torqueK2,
+        dampingB1, dampingB2, mass, bodyDamping, observerBandwidth,
+        forceRateFilterAlpha, encoderVelocityFilterAlpha, pwmSlewPerSecond,
+        kx1, kx2, ki, slackForceGf, recoverForceGf, retensionGainPerGf,
+        integralLimitNewtonSeconds, maxPwm,
+      });
+      applyStateSpaceConfigToInputs();
+      return { ...STATE_SPACE_CONFIG };
+    }
+
+    async function applyStateSpaceSettings() {
+      const settings = currentStateSpaceSettings();
+      const countsPerTurnA = readFiniteInput(elements.stateEncoderCprAInput, "A encoder counts per turn");
+      const countsPerTurnB = readFiniteInput(elements.stateEncoderCprBInput, "B encoder counts per turn");
+      if (countsPerTurnA < 1 || countsPerTurnB < 1) {
+        throw new Error("Both x4 encoder counts-per-turn values must be at least 1");
+      }
+      const countSignA = elements.stateEncoderSignASelect.value === "-1" ? -1 : 1;
+      const countSignB = elements.stateEncoderSignBSelect.value === "-1" ? -1 : 1;
+
+      stopPathPlayback(false);
+      await sendCommand(`state_model ${settings.springK1} ${settings.springK2} ${settings.radius} ${settings.inertiaJ1} ${settings.inertiaJ2} ${settings.torqueK1} ${settings.torqueK2} ${settings.dampingB1} ${settings.dampingB2} ${settings.mass} ${settings.bodyDamping} ${settings.observerBandwidth}`);
+      await sendCommand(`state_kx 1 ${settings.kx1.join(" ")}`);
+      await sendCommand(`state_kx 2 ${settings.kx2.join(" ")}`);
+      await sendCommand(`state_ki ${settings.ki.join(" ")}`);
+      await sendCommand(`state_slack ${settings.slackForceGf} ${settings.recoverForceGf} ${settings.retensionGainPerGf} ${settings.integralLimitNewtonSeconds} ${settings.maxPwm}`);
+      await sendCommand(`state_dynamics ${settings.forceRateFilterAlpha} ${settings.encoderVelocityFilterAlpha} ${settings.pwmSlewPerSecond}`);
+      await sendCommand(`encoder_config ${countsPerTurnA} ${countsPerTurnB} ${countSignA} ${countSignB}`);
+      Object.assign(ENCODER_CONFIG, { countsPerTurnA, countsPerTurnB, countSignA, countSignB });
+      applyEncoderConfigToInputs();
+      STATE_SPACE_CONFIG.modelConfigured = true;
+      STATE_SPACE_CONFIG.gainsConfigured = true;
+      elements.stateConfigStatus.textContent = "Applied; firmware start gate should be ready";
+      elements.controllerStatus.textContent = "state-space LQI + observer";
+    }
+
+    function updateEncoderLayerUi() {
+      const cascaded = elements.encoderModeSelect.value === "cascade";
+      document.querySelectorAll("[data-encoder-outer]").forEach((element) => {
+        element.hidden = !cascaded;
+      });
+      elements.startEncoderButton.textContent = cascaded
+        ? "Start inner + outer"
+        : "Start inner loop";
+    }
+
+    function loadEncoderCalibrationFromBrowser() {
+      try {
+        const saved = JSON.parse(localStorage.getItem(ENCODER_CALIBRATION_STORAGE_KEY) || "null");
+        if (!(saved?.countsPerTurnA >= 1 && saved?.countsPerTurnB >= 1)) {
+          return false;
+        }
+        ENCODER_CONFIG.countsPerTurnA = saved.countsPerTurnA;
+        ENCODER_CONFIG.countsPerTurnB = saved.countsPerTurnB;
+        ENCODER_CONFIG.countSignA = saved.countSignA < 0 ? -1 : 1;
+        ENCODER_CONFIG.countSignB = saved.countSignB < 0 ? -1 : 1;
+        elements.encoderCalibrationStatus.textContent = `Browser saved: A ${saved.countsPerTurnA}, B ${saved.countsPerTurnB}`;
+        return true;
+      } catch {
+        return false;
+      }
+    }
+
+    function saveEncoderCalibrationToBrowser() {
+      if (!(ENCODER_CONFIG.countsPerTurnA >= 1 && ENCODER_CONFIG.countsPerTurnB >= 1)) {
+        return;
+      }
+      localStorage.setItem(ENCODER_CALIBRATION_STORAGE_KEY, JSON.stringify({
+        countsPerTurnA: ENCODER_CONFIG.countsPerTurnA,
+        countsPerTurnB: ENCODER_CONFIG.countsPerTurnB,
+        countSignA: ENCODER_CONFIG.countSignA,
+        countSignB: ENCODER_CONFIG.countSignB,
+        measuredAt: new Date().toISOString(),
+      }));
+      elements.encoderCalibrationStatus.textContent = `Saved: A ${ENCODER_CONFIG.countsPerTurnA}, B ${ENCODER_CONFIG.countsPerTurnB}`;
+    }
+
+    function setupInputNumber(input, fallback) {
+      const value = Number.parseFloat(input.value);
+      return Number.isFinite(value) ? value : fallback;
+    }
+
+    function currentStateSetupName() {
+      return elements.stateSetupNameInput.value.trim().slice(0, 120) || "My state-space setup";
+    }
+
+    function captureStateSpaceSetup() {
+      const kx = elements.stateKxInputs.map((input) => setupInputNumber(input, 0));
+      return {
+        schema: STATE_SPACE_SETUP_SCHEMA,
+        version: STATE_SPACE_SETUP_VERSION,
+        name: currentStateSetupName(),
+        savedAt: new Date().toISOString(),
+        stateSpace: {
+          springK1: setupInputNumber(elements.stateK1Input, STATE_SPACE_CONFIG.springK1),
+          springK2: setupInputNumber(elements.stateK2Input, STATE_SPACE_CONFIG.springK2),
+          radius: setupInputNumber(elements.stateRadiusInput, STATE_SPACE_CONFIG.radius),
+          inertiaJ1: setupInputNumber(elements.stateJ1Input, STATE_SPACE_CONFIG.inertiaJ1),
+          inertiaJ2: setupInputNumber(elements.stateJ2Input, STATE_SPACE_CONFIG.inertiaJ2),
+          torqueK1: setupInputNumber(elements.stateKt1Input, STATE_SPACE_CONFIG.torqueK1),
+          torqueK2: setupInputNumber(elements.stateKt2Input, STATE_SPACE_CONFIG.torqueK2),
+          dampingB1: setupInputNumber(elements.stateB1Input, STATE_SPACE_CONFIG.dampingB1),
+          dampingB2: setupInputNumber(elements.stateB2Input, STATE_SPACE_CONFIG.dampingB2),
+          mass: setupInputNumber(elements.stateMassInput, STATE_SPACE_CONFIG.mass),
+          bodyDamping: setupInputNumber(elements.stateBxInput, STATE_SPACE_CONFIG.bodyDamping),
+          observerBandwidth: setupInputNumber(elements.stateObserverInput, STATE_SPACE_CONFIG.observerBandwidth),
+          forceRateFilterAlpha: setupInputNumber(elements.stateForceFilterInput, STATE_SPACE_CONFIG.forceRateFilterAlpha),
+          encoderVelocityFilterAlpha: setupInputNumber(elements.stateVelocityFilterInput, STATE_SPACE_CONFIG.encoderVelocityFilterAlpha),
+          pwmSlewPerSecond: setupInputNumber(elements.statePwmSlewInput, STATE_SPACE_CONFIG.pwmSlewPerSecond),
+          kx1: kx.slice(0, 5),
+          kx2: kx.slice(5, 10),
+          ki: elements.stateKiInputs.map((input) => setupInputNumber(input, 0)),
+          slackForceGf: setupInputNumber(elements.stateSlackInput, STATE_SPACE_CONFIG.slackForceGf),
+          recoverForceGf: setupInputNumber(elements.stateRecoverInput, STATE_SPACE_CONFIG.recoverForceGf),
+          retensionGainPerGf: setupInputNumber(elements.stateRetensionInput, STATE_SPACE_CONFIG.retensionGainPerGf),
+          integralLimitNewtonSeconds: setupInputNumber(elements.stateIntegralLimitInput, STATE_SPACE_CONFIG.integralLimitNewtonSeconds),
+          maxPwm: setupInputNumber(elements.stateMaxPwmInput, STATE_SPACE_CONFIG.maxPwm),
+        },
+        encoder: {
+          countsPerTurnA: setupInputNumber(elements.stateEncoderCprAInput, ENCODER_CONFIG.countsPerTurnA),
+          countsPerTurnB: setupInputNumber(elements.stateEncoderCprBInput, ENCODER_CONFIG.countsPerTurnB),
+          countSignA: elements.stateEncoderSignASelect.value === "-1" ? -1 : 1,
+          countSignB: elements.stateEncoderSignBSelect.value === "-1" ? -1 : 1,
+        },
+        force: {
+          targetA: setupInputNumber(elements.forceAInput, FORCE_CONFIG.defaultTargetA),
+          targetB: setupInputNumber(elements.forceBInput, FORCE_CONFIG.defaultTargetA),
+          preload: setupInputNumber(elements.preloadInput, FORCE_CONFIG.defaultMinimumTautForce),
+          differential: setupInputNumber(elements.differentialInput, 0),
+          minimumTautForce: setupInputNumber(elements.minimumTautForceInput, FORCE_CONFIG.defaultMinimumTautForce),
+          targetRamp: setupInputNumber(elements.targetRampInput, FORCE_CONFIG.defaultTargetRampGfPerSecond),
+          limitA: setupInputNumber(elements.forceLimitAInput, FORCE_CONFIG.defaultLimitA),
+          limitB: setupInputNumber(elements.forceLimitBInput, FORCE_CONFIG.defaultLimitA),
+        },
+      };
+    }
+
+    function normalizeStateSpaceSetup(raw) {
+      if (!raw || raw.schema !== STATE_SPACE_SETUP_SCHEMA || raw.version !== STATE_SPACE_SETUP_VERSION) {
+        throw new Error("Unsupported setup file");
+      }
+      if (!raw.stateSpace || !raw.encoder || !raw.force) {
+        throw new Error("Setup file is missing state-space, encoder, or force values");
+      }
+
+      const finiteFields = (source, keys, section) => Object.fromEntries(keys.map((key) => {
+        if (!Number.isFinite(source[key])) {
+          throw new Error(`${section}.${key} must be a number`);
+        }
+        return [key, source[key]];
+      }));
+      const finiteArray = (value, length, label) => {
+        if (!Array.isArray(value) || value.length !== length || value.some((entry) => !Number.isFinite(entry))) {
+          throw new Error(`${label} must contain ${length} numbers`);
+        }
+        return [...value];
+      };
+
+      const stateSpace = finiteFields(raw.stateSpace, [
+        "springK1", "springK2", "radius", "inertiaJ1", "inertiaJ2",
+        "torqueK1", "torqueK2", "dampingB1", "dampingB2", "mass",
+        "bodyDamping", "observerBandwidth", "forceRateFilterAlpha",
+        "encoderVelocityFilterAlpha", "pwmSlewPerSecond", "slackForceGf",
+        "recoverForceGf", "retensionGainPerGf", "integralLimitNewtonSeconds", "maxPwm",
+      ], "stateSpace");
+      stateSpace.kx1 = finiteArray(raw.stateSpace.kx1, 5, "stateSpace.kx1");
+      stateSpace.kx2 = finiteArray(raw.stateSpace.kx2, 5, "stateSpace.kx2");
+      stateSpace.ki = finiteArray(raw.stateSpace.ki, 4, "stateSpace.ki");
+      stateSpace.maxPwm = Math.round(clampNumber(stateSpace.maxPwm, 1, STATE_SPACE_HARDWARE_PWM_LIMIT));
+
+      const encoder = finiteFields(raw.encoder, [
+        "countsPerTurnA", "countsPerTurnB", "countSignA", "countSignB",
+      ], "encoder");
+      if (encoder.countsPerTurnA < 1 || encoder.countsPerTurnB < 1) {
+        throw new Error("Encoder counts per turn must be at least 1");
+      }
+      encoder.countSignA = encoder.countSignA < 0 ? -1 : 1;
+      encoder.countSignB = encoder.countSignB < 0 ? -1 : 1;
+
+      const force = finiteFields(raw.force, [
+        "targetA", "targetB", "preload", "differential", "minimumTautForce",
+        "targetRamp", "limitA", "limitB",
+      ], "force");
+
+      return {
+        schema: STATE_SPACE_SETUP_SCHEMA,
+        version: STATE_SPACE_SETUP_VERSION,
+        name: String(raw.name || "Imported state-space setup").trim().slice(0, 120) || "Imported state-space setup",
+        savedAt: typeof raw.savedAt === "string" ? raw.savedAt : new Date().toISOString(),
+        stateSpace,
+        encoder,
+        force,
+      };
+    }
+
+    function applyStateSpaceSetupToInputs(rawSetup, storageMessage = "") {
+      const setup = normalizeStateSpaceSetup(rawSetup);
+      Object.assign(STATE_SPACE_CONFIG, setup.stateSpace, {
+        kx1: [...setup.stateSpace.kx1],
+        kx2: [...setup.stateSpace.kx2],
+        ki: [...setup.stateSpace.ki],
+      });
+      Object.assign(ENCODER_CONFIG, setup.encoder);
+      elements.stateSetupNameInput.value = setup.name;
+      applyStateSpaceConfigToInputs();
+      applyEncoderConfigToInputs();
+      elements.forceAInput.value = String(setup.force.targetA);
+      elements.forceBInput.value = String(setup.force.targetB);
+      elements.preloadInput.value = String(setup.force.preload);
+      elements.differentialInput.value = String(setup.force.differential);
+      elements.minimumTautForceInput.value = String(setup.force.minimumTautForce);
+      elements.targetRampInput.value = String(setup.force.targetRamp);
+      elements.forceLimitAInput.value = String(setup.force.limitA);
+      elements.forceLimitBInput.value = String(setup.force.limitB);
+      elements.stateConfigStatus.textContent = "Browser setup loaded; press Apply to send it";
+      state.tensionTargetInitialized = true;
+      state.browserStateSpaceSetup = setup;
+      if (storageMessage) {
+        elements.stateSetupStorageStatus.textContent = storageMessage;
+      }
+      return setup;
+    }
+
+    function saveStateSpaceSetupToBrowser(showStatus = true) {
+      const setup = captureStateSpaceSetup();
+      state.browserStateSpaceSetup = setup;
+      try {
+        localStorage.setItem(STATE_SPACE_SETUP_STORAGE_KEY, JSON.stringify(setup));
+        if (showStatus) {
+          elements.stateSetupStorageStatus.textContent = `Autosaved ${new Date().toLocaleTimeString()}`;
+        }
+        return setup;
+      } catch (error) {
+        elements.stateSetupStorageStatus.textContent = `Autosave failed: ${error.message}`;
+        return setup;
+      }
+    }
+
+    function loadStateSpaceSetupFromBrowser() {
+      try {
+        const text = localStorage.getItem(STATE_SPACE_SETUP_STORAGE_KEY);
+        if (!text) return false;
+        const setup = applyStateSpaceSetupToInputs(JSON.parse(text));
+        elements.stateSetupStorageStatus.textContent = `Restored "${setup.name}"`;
+        return true;
+      } catch (error) {
+        elements.stateSetupStorageStatus.textContent = `Saved setup invalid: ${error.message}`;
+        return false;
+      }
+    }
+
+    function scheduleStateSpaceSetupAutosave() {
+      clearTimeout(state.stateSetupAutosaveTimer);
+      elements.stateSetupStorageStatus.textContent = "Saving...";
+      state.stateSetupAutosaveTimer = setTimeout(() => saveStateSpaceSetupToBrowser(true), 250);
+    }
+
+    function stateSpaceSetupInputs() {
+      return [
+        ...stateSpaceInputs(), elements.stateSetupNameInput,
+        elements.forceAInput, elements.forceBInput,
+        elements.preloadInput, elements.differentialInput,
+        elements.minimumTautForceInput, elements.targetRampInput,
+        elements.forceLimitAInput, elements.forceLimitBInput,
+      ];
+    }
+
+    function exportStateSpaceSetup() {
+      const setup = saveStateSpaceSetupToBrowser(true);
+      const safeName = setup.name
+        .replace(/[<>:"/\\|?*\x00-\x1f]/g, "-")
+        .replace(/\s+/g, " ")
+        .trim()
+        .slice(0, 80) || "spirobs-state-space-setup";
+      const blob = new Blob([`${JSON.stringify(setup, null, 2)}\n`], { type: "application/json" });
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = `${safeName}.json`;
+      document.body.append(link);
+      link.click();
+      link.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 0);
+      setStatus(`Exported setup "${setup.name}"`);
+    }
+
+    async function importStateSpaceSetup(file) {
+      if (!file) return;
+      const raw = JSON.parse(await file.text());
+      if (!raw.name) raw.name = file.name.replace(/\.json$/i, "");
+      const setup = applyStateSpaceSetupToInputs(raw);
+      saveStateSpaceSetupToBrowser(true);
+      setStatus(`Imported "${setup.name}" and saved locally. Press Apply to send it to the firmware.`);
+    }
+
+    function applyEncoderConfigToInputs() {
+      elements.encoderCprAInput.value = ENCODER_CONFIG.countsPerTurnA >= 1 ? String(ENCODER_CONFIG.countsPerTurnA) : "";
+      elements.encoderCprBInput.value = ENCODER_CONFIG.countsPerTurnB >= 1 ? String(ENCODER_CONFIG.countsPerTurnB) : "";
+      elements.encoderSignASelect.value = String(ENCODER_CONFIG.countSignA);
+      elements.encoderSignBSelect.value = String(ENCODER_CONFIG.countSignB);
+      elements.stateEncoderCprAInput.value = ENCODER_CONFIG.countsPerTurnA >= 1 ? String(ENCODER_CONFIG.countsPerTurnA) : "";
+      elements.stateEncoderCprBInput.value = ENCODER_CONFIG.countsPerTurnB >= 1 ? String(ENCODER_CONFIG.countsPerTurnB) : "";
+      elements.stateEncoderSignASelect.value = String(ENCODER_CONFIG.countSignA);
+      elements.stateEncoderSignBSelect.value = String(ENCODER_CONFIG.countSignB);
+      elements.encoderCommonKpInput.value = String(ENCODER_CONFIG.commonKp);
+      elements.encoderCommonKdInput.value = String(ENCODER_CONFIG.commonKd);
+      elements.encoderDiffKpInput.value = String(ENCODER_CONFIG.differentialKp);
+      elements.encoderDiffKdInput.value = String(ENCODER_CONFIG.differentialKd);
+      elements.encoderDeadbandInput.value = String(ENCODER_CONFIG.deadbandTurns);
+      elements.encoderMaxPwmInput.value = String(ENCODER_CONFIG.maxPwm);
+      elements.encoderMaxPwmInput.max = String(ENCODER_LIMITS.maxPwm);
+      elements.encoderPwmLimitValue.textContent = String(ENCODER_LIMITS.maxPwm);
+      elements.encoderTargetRateInput.value = String(ENCODER_CONFIG.targetRateTurnsPerSecond);
+      elements.encoderMaxOffsetInput.value = String(ENCODER_CONFIG.maximumOffsetTurns);
+      elements.encoderOuterKpInput.value = String(ENCODER_CONFIG.outerKp);
+      elements.encoderOuterKiInput.value = String(ENCODER_CONFIG.outerKi);
+      elements.encoderOuterRateInput.value = String(ENCODER_CONFIG.outerRateTurnsPerSecond);
+      elements.encoderOuterDirectionSelect.value = String(ENCODER_CONFIG.outerDirection);
+      elements.encoderForceLimitInput.value = String(ENCODER_CONFIG.forceLimitGf);
+      elements.encoderForceInput.min = String(-ENCODER_CONFIG.forceLimitGf);
+      elements.encoderForceInput.max = String(ENCODER_CONFIG.forceLimitGf);
+      elements.encoderOffsetInput.min = String(-ENCODER_CONFIG.maximumOffsetTurns);
+      elements.encoderOffsetInput.max = String(ENCODER_CONFIG.maximumOffsetTurns);
+      updateEncoderLayerUi();
     }
 
     function renderSeriesToggles() {
@@ -1349,6 +2163,10 @@
       applyMotorConfigToInputs(true);
       applyForceConfigToInputs(true);
       applyControllerConfigToInputs();
+      applyStateSpaceConfigToInputs();
+      loadEncoderCalibrationFromBrowser();
+      applyEncoderConfigToInputs();
+      loadStateSpaceSetupFromBrowser();
       updatePinLabels();
       renderSeriesToggles();
 
@@ -1391,7 +2209,7 @@
       if (Number.isFinite(fields.max_tunable_force_pwm)) {
         CONTROLLER_CONFIG.maxTunablePwm = Math.max(1, Math.round(fields.max_tunable_force_pwm));
       }
-      if (Number.isFinite(fields.controller_type)) {
+      if (Number.isFinite(fields.controller_type) && elements.controllerSelect.value !== "state") {
         CONTROLLER_CONFIG.type = controllerTypeFromId(fields.controller_type);
       }
       if (Number.isFinite(fields.controller_kp1)) CONTROLLER_CONFIG.kp1 = fields.controller_kp1;
@@ -1440,6 +2258,58 @@
       if (Number.isFinite(fields.step_A)) {
         FORCE_CONFIG.targetStepA = fields.step_A;
       }
+      if (Number.isFinite(fields.encoder_counts_per_turn_A) && fields.encoder_counts_per_turn_A >= 1) ENCODER_CONFIG.countsPerTurnA = fields.encoder_counts_per_turn_A;
+      if (Number.isFinite(fields.encoder_counts_per_turn_B) && fields.encoder_counts_per_turn_B >= 1) ENCODER_CONFIG.countsPerTurnB = fields.encoder_counts_per_turn_B;
+      if (Number.isFinite(fields.encoder_count_sign_A)) ENCODER_CONFIG.countSignA = fields.encoder_count_sign_A < 0 ? -1 : 1;
+      if (Number.isFinite(fields.encoder_count_sign_B)) ENCODER_CONFIG.countSignB = fields.encoder_count_sign_B < 0 ? -1 : 1;
+      if (Number.isFinite(fields.encoder_common_kp)) ENCODER_CONFIG.commonKp = fields.encoder_common_kp;
+      if (Number.isFinite(fields.encoder_common_kd)) ENCODER_CONFIG.commonKd = fields.encoder_common_kd;
+      if (Number.isFinite(fields.encoder_differential_kp)) ENCODER_CONFIG.differentialKp = fields.encoder_differential_kp;
+      if (Number.isFinite(fields.encoder_differential_kd)) ENCODER_CONFIG.differentialKd = fields.encoder_differential_kd;
+      if (Number.isFinite(fields.encoder_deadband_turns)) ENCODER_CONFIG.deadbandTurns = fields.encoder_deadband_turns;
+      if (Number.isFinite(fields.encoder_max_pwm)) ENCODER_CONFIG.maxPwm = fields.encoder_max_pwm;
+      if (Number.isFinite(fields.encoder_pwm_limit) && fields.encoder_pwm_limit >= 1) {
+        ENCODER_LIMITS.maxPwm = Math.round(fields.encoder_pwm_limit);
+      }
+      if (Number.isFinite(fields.encoder_target_rate_turns_s)) ENCODER_CONFIG.targetRateTurnsPerSecond = fields.encoder_target_rate_turns_s;
+      if (Number.isFinite(fields.encoder_maximum_offset_turns)) ENCODER_CONFIG.maximumOffsetTurns = fields.encoder_maximum_offset_turns;
+      if (Number.isFinite(fields.encoder_outer_kp_turns_per_gf)) ENCODER_CONFIG.outerKp = fields.encoder_outer_kp_turns_per_gf;
+      if (Number.isFinite(fields.encoder_outer_ki_turns_per_gf_s)) ENCODER_CONFIG.outerKi = fields.encoder_outer_ki_turns_per_gf_s;
+      if (Number.isFinite(fields.encoder_outer_rate_turns_s)) ENCODER_CONFIG.outerRateTurnsPerSecond = fields.encoder_outer_rate_turns_s;
+      if (Number.isFinite(fields.encoder_outer_direction)) ENCODER_CONFIG.outerDirection = fields.encoder_outer_direction < 0 ? -1 : 1;
+      if (Number.isFinite(fields.encoder_force_limit_gf)) ENCODER_CONFIG.forceLimitGf = fields.encoder_force_limit_gf;
+      if (Number.isFinite(fields.state_model_configured)) STATE_SPACE_CONFIG.modelConfigured = fields.state_model_configured === 1;
+      if (Number.isFinite(fields.state_gains_configured)) STATE_SPACE_CONFIG.gainsConfigured = fields.state_gains_configured === 1;
+      if (Number.isFinite(fields.state_k1_n_m)) STATE_SPACE_CONFIG.springK1 = fields.state_k1_n_m;
+      if (Number.isFinite(fields.state_k2_n_m)) STATE_SPACE_CONFIG.springK2 = fields.state_k2_n_m;
+      if (Number.isFinite(fields.state_radius_m)) STATE_SPACE_CONFIG.radius = fields.state_radius_m;
+      if (Number.isFinite(fields.state_j1_kg_m2)) STATE_SPACE_CONFIG.inertiaJ1 = fields.state_j1_kg_m2;
+      if (Number.isFinite(fields.state_j2_kg_m2)) STATE_SPACE_CONFIG.inertiaJ2 = fields.state_j2_kg_m2;
+      if (Number.isFinite(fields.state_kt1_nm_cmd)) STATE_SPACE_CONFIG.torqueK1 = fields.state_kt1_nm_cmd;
+      if (Number.isFinite(fields.state_kt2_nm_cmd)) STATE_SPACE_CONFIG.torqueK2 = fields.state_kt2_nm_cmd;
+      if (Number.isFinite(fields.state_b1_nms_rad)) STATE_SPACE_CONFIG.dampingB1 = fields.state_b1_nms_rad;
+      if (Number.isFinite(fields.state_b2_nms_rad)) STATE_SPACE_CONFIG.dampingB2 = fields.state_b2_nms_rad;
+      if (Number.isFinite(fields.state_mass_kg)) STATE_SPACE_CONFIG.mass = fields.state_mass_kg;
+      if (Number.isFinite(fields.state_bx_ns_m)) STATE_SPACE_CONFIG.bodyDamping = fields.state_bx_ns_m;
+      if (Number.isFinite(fields.state_observer_bandwidth_s)) STATE_SPACE_CONFIG.observerBandwidth = fields.state_observer_bandwidth_s;
+      if (Number.isFinite(fields.state_force_filter_alpha)) STATE_SPACE_CONFIG.forceRateFilterAlpha = fields.state_force_filter_alpha;
+      if (Number.isFinite(fields.state_velocity_filter_alpha)) STATE_SPACE_CONFIG.encoderVelocityFilterAlpha = fields.state_velocity_filter_alpha;
+      if (Number.isFinite(fields.state_pwm_slew_per_s)) STATE_SPACE_CONFIG.pwmSlewPerSecond = fields.state_pwm_slew_per_s;
+      STATE_SPACE_CONFIG.kx1 = [1, 2, 3, 4, 5].map((column) => fields[`state_kx1${column}`] ?? STATE_SPACE_CONFIG.kx1[column - 1]);
+      STATE_SPACE_CONFIG.kx2 = [1, 2, 3, 4, 5].map((column) => fields[`state_kx2${column}`] ?? STATE_SPACE_CONFIG.kx2[column - 1]);
+      STATE_SPACE_CONFIG.ki = [fields.state_ki11, fields.state_ki12, fields.state_ki21, fields.state_ki22]
+        .map((value, index) => Number.isFinite(value) ? value : STATE_SPACE_CONFIG.ki[index]);
+      if (Number.isFinite(fields.state_slack_gf)) STATE_SPACE_CONFIG.slackForceGf = fields.state_slack_gf;
+      if (Number.isFinite(fields.state_recover_gf)) STATE_SPACE_CONFIG.recoverForceGf = fields.state_recover_gf;
+      if (Number.isFinite(fields.state_retension_gain_per_gf)) STATE_SPACE_CONFIG.retensionGainPerGf = fields.state_retension_gain_per_gf;
+      if (Number.isFinite(fields.state_integral_limit_ns)) STATE_SPACE_CONFIG.integralLimitNewtonSeconds = fields.state_integral_limit_ns;
+      if (Number.isFinite(fields.state_max_pwm)) STATE_SPACE_CONFIG.maxPwm = fields.state_max_pwm;
+      if (Number.isFinite(fields.state_pwm_limit)) {
+        // This dashboard targets the ESP32's 8-bit PWM output. Do not let an
+        // older firmware config response silently push an entered setup back
+        // to the former 40-PWM software ceiling.
+        STATE_SPACE_CONFIG.pwmLimit = STATE_SPACE_HARDWARE_PWM_LIMIT;
+      }
       if (Number.isFinite(fields.motor_A_pwm_pin)) {
         PIN_CONFIG.motorAPwmPin = Math.round(fields.motor_A_pwm_pin);
       }
@@ -1452,6 +2322,10 @@
       if (Number.isFinite(fields.motor_B_dir_pin)) {
         PIN_CONFIG.motorBDirPin = Math.round(fields.motor_B_dir_pin);
       }
+      if (Number.isFinite(fields.encoder_A_channel_A_pin)) PIN_CONFIG.encoderAChannelAPin = Math.round(fields.encoder_A_channel_A_pin);
+      if (Number.isFinite(fields.encoder_A_channel_B_pin)) PIN_CONFIG.encoderAChannelBPin = Math.round(fields.encoder_A_channel_B_pin);
+      if (Number.isFinite(fields.encoder_B_channel_A_pin)) PIN_CONFIG.encoderBChannelAPin = Math.round(fields.encoder_B_channel_A_pin);
+      if (Number.isFinite(fields.encoder_B_channel_B_pin)) PIN_CONFIG.encoderBChannelBPin = Math.round(fields.encoder_B_channel_B_pin);
       if (Number.isFinite(fields.sensor_A_sda_pin)) {
         PIN_CONFIG.sensorASdaPin = Math.round(fields.sensor_A_sda_pin);
       } else if (Number.isFinite(fields.sensor_A_pin)) {
@@ -1472,6 +2346,14 @@
       applyMotorConfigToInputs(false);
       applyForceConfigToInputs(false);
       applyControllerConfigToInputs();
+      applyStateSpaceConfigToInputs();
+      applyEncoderConfigToInputs();
+      if (ENCODER_CONFIG.countsPerTurnA >= 1 && ENCODER_CONFIG.countsPerTurnB >= 1) {
+        elements.encoderCalibrationStatus.textContent = `Ready: A ${ENCODER_CONFIG.countsPerTurnA}, B ${ENCODER_CONFIG.countsPerTurnB}`;
+      }
+      if (state.browserStateSpaceSetup) {
+        applyStateSpaceSetupToInputs(state.browserStateSpaceSetup);
+      }
       updatePinLabels();
       const calibrationReady = FORCE_CONFIG.calibrationSavedA && FORCE_CONFIG.calibrationSavedB;
       elements.calibrationStatus.textContent = calibrationReady ? "saved A/B" : "recalibration required";
@@ -1508,6 +2390,11 @@
       ]) {
         input.disabled = !enabled;
       }
+      for (const input of stateSpaceInputs()) {
+        input.disabled = !enabled;
+      }
+      elements.applyStateButton.disabled = !enabled;
+      elements.startStateButton.disabled = !enabled;
       elements.startForceButton.disabled = !enabled;
       elements.applyForceButton.disabled = !enabled;
       elements.forceAInput.disabled = !enabled;
@@ -1518,6 +2405,33 @@
       elements.targetRampInput.disabled = !enabled;
       elements.forceLimitAInput.disabled = !enabled;
       elements.forceLimitBInput.disabled = !enabled;
+      for (const input of [
+        elements.encoderModeSelect,
+        elements.encoderCprAInput,
+        elements.encoderCprBInput,
+        elements.encoderSignASelect,
+        elements.encoderSignBSelect,
+        elements.encoderOffsetInput,
+        elements.encoderForceInput,
+        elements.encoderForceLimitInput,
+        elements.encoderCommonKpInput,
+        elements.encoderCommonKdInput,
+        elements.encoderDiffKpInput,
+        elements.encoderDiffKdInput,
+        elements.encoderDeadbandInput,
+        elements.encoderMaxPwmInput,
+        elements.encoderTargetRateInput,
+        elements.encoderMaxOffsetInput,
+        elements.encoderOuterKpInput,
+        elements.encoderOuterKiInput,
+        elements.encoderOuterRateInput,
+        elements.encoderOuterDirectionSelect,
+        elements.startEncoderButton,
+        elements.updateEncoderTargetButton,
+        elements.applyEncoderButton,
+      ]) {
+        input.disabled = !enabled;
+      }
       elements.pathFileInput.disabled = !enabled;
       elements.modeSelect.disabled = !enabled;
       elements.directionSelect.disabled = !enabled;
@@ -1574,6 +2488,21 @@
           state.writer = null;
         }
       }
+    }
+
+    function waitForTelemetry(predicate, timeoutMs, failureMessage) {
+      return new Promise((resolve, reject) => {
+        const deadline = performance.now() + timeoutMs;
+        const timer = setInterval(() => {
+          if (predicate(state.latest ?? {})) {
+            clearInterval(timer);
+            resolve();
+          } else if (performance.now() >= deadline) {
+            clearInterval(timer);
+            reject(new Error(failureMessage));
+          }
+        }, 25);
+      });
     }
 
     function startHeartbeat() {
@@ -1658,9 +2587,15 @@
     }
 
     async function applyControllerSettings() {
-      const type = ["coupled", "independent", "bangbang", "tension"].includes(elements.controllerSelect.value)
+      const type = ["coupled", "independent", "bangbang", "tension", "state"].includes(elements.controllerSelect.value)
         ? elements.controllerSelect.value
         : "coupled";
+      if (type === "state") {
+        CONTROLLER_CONFIG.type = "state";
+        await applyStateSpaceSettings();
+        setStatus("State-space model, Kx/Ki, observer, and slack recovery applied. Outputs stopped; press Force Start when ready.");
+        return;
+      }
       const gain = (input) => clampNumber(Number.parseFloat(input.value), 0, 100);
       const pwm = (input) => Math.round(clampNumber(
         Number.parseFloat(input.value),
@@ -1761,7 +2696,8 @@
       stopPathPlayback(false);
       const settings = currentForceSettings();
 
-      await sendCommand("mode force");
+      const stateSpace = elements.controllerSelect.value === "state";
+      await sendCommand(stateSpace ? "mode state" : "mode force");
       await sendCommand(`limit ${settings.limitA.toFixed(FORCE_CONFIG.commandPrecision)} ${settings.limitB.toFixed(FORCE_CONFIG.commandPrecision)}`);
       await sendCommand(`taut ${settings.minimumTautForce.toFixed(FORCE_CONFIG.commandPrecision)}`);
       await sendCommand(`ramp ${settings.targetRamp.toFixed(FORCE_CONFIG.commandPrecision)}`);
@@ -1769,15 +2705,174 @@
       const targetDescription = elements.controllerSelect.value === "tension"
         ? `preload ${elements.preloadInput.value} gf, delta ${elements.differentialInput.value} gf -> A ${settings.targetA.toFixed(FORCE_CONFIG.inputPrecision)} / B ${settings.targetB.toFixed(FORCE_CONFIG.inputPrecision)} gf`
         : `A ${settings.targetA.toFixed(FORCE_CONFIG.inputPrecision)} gf, B ${settings.targetB.toFixed(FORCE_CONFIG.inputPrecision)} gf`;
-      setStatus(`Force settings sent: ${targetDescription}, ramp ${settings.targetRamp.toFixed(FORCE_CONFIG.inputPrecision)} gf/s`);
+      setStatus(`${stateSpace ? "State-space" : "Force"} settings sent: ${targetDescription}, ramp ${settings.targetRamp.toFixed(FORCE_CONFIG.inputPrecision)} gf/s`);
     }
 
     async function startForceControl() {
       stopPathPlayback(false);
+      const stateSpace = elements.controllerSelect.value === "state";
+      if (stateSpace && !(FORCE_CONFIG.calibrationSavedA && FORCE_CONFIG.calibrationSavedB)) {
+        setStatus("State-space start refused: saved signed gf calibration is required for both load cells");
+        return;
+      }
       await applyControllerSettings();
       await applyForceSettings();
+      if (stateSpace) {
+        await waitForTelemetry(
+          (sample) => sample.run_mode === 5 && sample.enabled === 0,
+          2500,
+          "Firmware did not enter state-space run mode",
+        );
+      }
       await sendCommand("start");
-      setStatus("Force control started");
+      if (stateSpace) {
+        try {
+          await waitForTelemetry(
+            (sample) => sample.run_mode === 5 && sample.enabled === 1,
+            1500,
+            "Firmware did not confirm state-space motor start",
+          );
+        } catch (error) {
+          await sendCommand("stop");
+          throw error;
+        }
+      }
+      setStatus(stateSpace ? "State-space force control started" : "Force control started");
+    }
+
+    function selectStateSpaceController() {
+      elements.controllerSelect.value = "state";
+      updateControllerParameterUi();
+    }
+
+    async function applyCompleteStateSpaceSettings() {
+      selectStateSpaceController();
+      await applyControllerSettings();
+      await applyForceSettings();
+      saveStateSpaceSetupToBrowser(true);
+      setStatus("All state-space model, gain, observer, encoder, slack, limit, and target settings applied. Outputs remain stopped.");
+    }
+
+    function currentEncoderSettings() {
+      const rawCountsPerTurnA = Number.parseFloat(elements.encoderCprAInput.value);
+      const rawCountsPerTurnB = Number.parseFloat(elements.encoderCprBInput.value);
+      if (!Number.isFinite(rawCountsPerTurnA) || rawCountsPerTurnA < 1 ||
+          !Number.isFinite(rawCountsPerTurnB) || rawCountsPerTurnB < 1) {
+        throw new Error("Enter the decoded x4 counts per winch turn for both encoders");
+      }
+      const countsPerTurnA = rawCountsPerTurnA;
+      const countsPerTurnB = rawCountsPerTurnB;
+      const countSignA = elements.encoderSignASelect.value === "-1" ? -1 : 1;
+      const countSignB = elements.encoderSignBSelect.value === "-1" ? -1 : 1;
+      const commonKp = readNonnegativeInput(elements.encoderCommonKpInput, "Common Kp");
+      const commonKd = readNonnegativeInput(elements.encoderCommonKdInput, "Common Kd");
+      const differentialKp = readNonnegativeInput(elements.encoderDiffKpInput, "Differential Kp");
+      const differentialKd = readNonnegativeInput(elements.encoderDiffKdInput, "Differential Kd");
+      const deadbandTurns = readNonnegativeInput(elements.encoderDeadbandInput, "Deadband");
+      const requestedMaxPwm = Math.round(readNonnegativeInput(elements.encoderMaxPwmInput, "Max PWM"));
+      const maxPwm = Math.min(requestedMaxPwm, ENCODER_LIMITS.maxPwm);
+      const targetRateTurnsPerSecond = readNonnegativeInput(elements.encoderTargetRateInput, "Differential rate");
+      const maximumOffsetTurns = readNonnegativeInput(elements.encoderMaxOffsetInput, "Maximum offset");
+      const outerKp = readNonnegativeInput(elements.encoderOuterKpInput, "Outer Kp");
+      const outerKi = readNonnegativeInput(elements.encoderOuterKiInput, "Outer Ki");
+      const outerRateTurnsPerSecond = readNonnegativeInput(elements.encoderOuterRateInput, "Outer rate");
+      const outerDirection = elements.encoderOuterDirectionSelect.value === "-1" ? -1 : 1;
+      const differentialOffset = clampNumber(
+        readFiniteInput(elements.encoderOffsetInput, "Differential offset"),
+        -maximumOffsetTurns,
+        maximumOffsetTurns,
+      );
+      const forceLimitGf = readNonnegativeInput(elements.encoderForceLimitInput, "Force cutoff");
+      const forceDifference = clampNumber(
+        readFiniteInput(elements.encoderForceInput, "Force difference"),
+        -forceLimitGf,
+        forceLimitGf,
+      );
+
+      Object.assign(ENCODER_CONFIG, {
+        countsPerTurnA, countsPerTurnB, countSignA, countSignB,
+        commonKp, commonKd, differentialKp, differentialKd,
+        deadbandTurns, maxPwm, targetRateTurnsPerSecond, maximumOffsetTurns,
+        outerKp, outerKi, outerRateTurnsPerSecond, outerDirection, forceLimitGf,
+      });
+      saveEncoderCalibrationToBrowser();
+      elements.encoderOffsetInput.value = String(differentialOffset);
+      elements.encoderForceInput.value = String(forceDifference);
+      applyEncoderConfigToInputs();
+      return { ...ENCODER_CONFIG, differentialOffset, forceDifference };
+    }
+
+    async function applyEncoderSettings() {
+      stopPathPlayback(false);
+      const settings = currentEncoderSettings();
+      const mode = elements.encoderModeSelect.value === "cascade" ? "cascade" : "encoder";
+      await sendCommand(`encoder_config ${settings.countsPerTurnA} ${settings.countsPerTurnB} ${settings.countSignA} ${settings.countSignB}`);
+      await sendCommand(`encoder_inner ${settings.commonKp} ${settings.commonKd} ${settings.differentialKp} ${settings.differentialKd} ${settings.deadbandTurns} ${settings.maxPwm} ${settings.targetRateTurnsPerSecond} ${settings.maximumOffsetTurns}`);
+      await sendCommand(`encoder_outer ${settings.outerKp} ${settings.outerKi} ${settings.outerRateTurnsPerSecond} ${settings.outerDirection}`);
+      await sendCommand(`encoder_diff ${settings.differentialOffset}`);
+      await sendCommand(`encoder_limit ${settings.forceLimitGf}`);
+      await sendCommand(`encoder_force ${settings.forceDifference}`);
+      await sendCommand(`mode ${mode}`);
+      setStatus(mode === "cascade"
+        ? `Encoder inner + force outer applied: target F_A-F_B ${settings.forceDifference} gf`
+        : `Encoder inner loop applied: differential offset ${settings.differentialOffset} turn`);
+    }
+
+    function currentEncoderTargets() {
+      const forceLimitGf = readNonnegativeInput(elements.encoderForceLimitInput, "Force cutoff");
+      const differentialOffset = clampNumber(
+        readFiniteInput(elements.encoderOffsetInput, "Differential offset"),
+        -ENCODER_CONFIG.maximumOffsetTurns,
+        ENCODER_CONFIG.maximumOffsetTurns,
+      );
+      const forceDifference = clampNumber(
+        readFiniteInput(elements.encoderForceInput, "Force difference"),
+        -forceLimitGf,
+        forceLimitGf,
+      );
+      elements.encoderForceLimitInput.value = String(forceLimitGf);
+      elements.encoderOffsetInput.value = String(differentialOffset);
+      elements.encoderForceInput.value = String(forceDifference);
+      return { forceLimitGf, differentialOffset, forceDifference };
+    }
+
+    async function updateEncoderTargets() {
+      const settings = currentEncoderTargets();
+      await sendCommand(`encoder_limit ${settings.forceLimitGf}`);
+      await sendCommand(`encoder_diff ${settings.differentialOffset}`);
+      await sendCommand(`encoder_force ${settings.forceDifference}`);
+      setStatus(elements.encoderModeSelect.value === "cascade"
+        ? `Live target updated: F_A-F_B ${settings.forceDifference} gf, bias ${settings.differentialOffset} turn`
+        : `Live differential target updated: ${settings.differentialOffset} turn`);
+    }
+
+    async function startEncoderControl() {
+      const cascaded = elements.encoderModeSelect.value === "cascade";
+      if (cascaded && !(FORCE_CONFIG.calibrationSavedA && FORCE_CONFIG.calibrationSavedB)) {
+        setStatus("Cascaded start refused: saved signed gf calibration is required for both load cells");
+        return;
+      }
+      await applyEncoderSettings();
+      const expectedRunMode = cascaded ? 4 : 3;
+      await waitForTelemetry(
+        (sample) => sample.run_mode === expectedRunMode && sample.enabled === 0,
+        2500,
+        `Firmware did not enter encoder mode ${expectedRunMode}`,
+      );
+      await sendCommand("start");
+      try {
+        await waitForTelemetry(
+          (sample) => sample.run_mode === expectedRunMode && sample.enabled === 1,
+          1500,
+          "Firmware did not confirm encoder motor start",
+        );
+      } catch (error) {
+        await sendCommand("stop");
+        throw error;
+      }
+      setStatus(cascaded
+        ? "Encoder inner loop + force outer loop started"
+        : "Encoder-only constant-total-length loop started");
     }
 
     async function openPortWithRetry(port) {
@@ -2217,6 +3312,42 @@
       const sample = {
         t: sampleTime,
         run_mode: Number.isFinite(fields.run_mode) ? fields.run_mode : last.run_mode,
+        encoder_count_A: Number.isFinite(fields.encoder_count_A) ? fields.encoder_count_A : last.encoder_count_A,
+        encoder_count_B: Number.isFinite(fields.encoder_count_B) ? fields.encoder_count_B : last.encoder_count_B,
+        encoder_invalid_A: Number.isFinite(fields.encoder_invalid_A) ? fields.encoder_invalid_A : last.encoder_invalid_A,
+        encoder_invalid_B: Number.isFinite(fields.encoder_invalid_B) ? fields.encoder_invalid_B : last.encoder_invalid_B,
+        encoder_turns_A: Number.isFinite(fields.encoder_turns_A) ? fields.encoder_turns_A : last.encoder_turns_A,
+        encoder_turns_B: Number.isFinite(fields.encoder_turns_B) ? fields.encoder_turns_B : last.encoder_turns_B,
+        encoder_common_turns: Number.isFinite(fields.encoder_common_turns) ? fields.encoder_common_turns : last.encoder_common_turns,
+        encoder_common_target: Number.isFinite(fields.encoder_common_target) ? fields.encoder_common_target : last.encoder_common_target,
+        encoder_differential_turns: Number.isFinite(fields.encoder_differential_turns) ? fields.encoder_differential_turns : last.encoder_differential_turns,
+        encoder_differential_target: Number.isFinite(fields.encoder_differential_target) ? fields.encoder_differential_target : last.encoder_differential_target,
+        encoder_requested_offset: Number.isFinite(fields.encoder_requested_offset) ? fields.encoder_requested_offset : last.encoder_requested_offset,
+        encoder_commanded_offset: Number.isFinite(fields.encoder_commanded_offset) ? fields.encoder_commanded_offset : last.encoder_commanded_offset,
+        encoder_outer_offset: Number.isFinite(fields.encoder_outer_offset) ? fields.encoder_outer_offset : last.encoder_outer_offset,
+        encoder_common_error: Number.isFinite(fields.encoder_common_error) ? fields.encoder_common_error : last.encoder_common_error,
+        encoder_differential_error: Number.isFinite(fields.encoder_differential_error) ? fields.encoder_differential_error : last.encoder_differential_error,
+        encoder_common_pwm: Number.isFinite(fields.encoder_common_pwm) ? fields.encoder_common_pwm : last.encoder_common_pwm,
+        encoder_differential_pwm: Number.isFinite(fields.encoder_differential_pwm) ? fields.encoder_differential_pwm : last.encoder_differential_pwm,
+        encoder_force_difference: Number.isFinite(fields.encoder_force_difference) ? fields.encoder_force_difference : last.encoder_force_difference,
+        encoder_force_target: Number.isFinite(fields.encoder_force_target) ? fields.encoder_force_target : last.encoder_force_target,
+        encoder_force_error: Number.isFinite(fields.encoder_force_error) ? fields.encoder_force_error : last.encoder_force_error,
+        state_ready: Number.isFinite(fields.state_ready) ? fields.state_ready : last.state_ready,
+        state_omega_A: Number.isFinite(fields.state_omega_A) ? fields.state_omega_A : last.state_omega_A,
+        state_omega_B: Number.isFinite(fields.state_omega_B) ? fields.state_omega_B : last.state_omega_B,
+        state_v_hat: Number.isFinite(fields.state_v_hat) ? fields.state_v_hat : last.state_v_hat,
+        state_z_A: Number.isFinite(fields.state_z_A) ? fields.state_z_A : last.state_z_A,
+        state_z_B: Number.isFinite(fields.state_z_B) ? fields.state_z_B : last.state_z_B,
+        state_uff_A: Number.isFinite(fields.state_uff_A) ? fields.state_uff_A : last.state_uff_A,
+        state_uff_B: Number.isFinite(fields.state_uff_B) ? fields.state_uff_B : last.state_uff_B,
+        state_ufb_A: Number.isFinite(fields.state_ufb_A) ? fields.state_ufb_A : last.state_ufb_A,
+        state_ufb_B: Number.isFinite(fields.state_ufb_B) ? fields.state_ufb_B : last.state_ufb_B,
+        state_ui_A: Number.isFinite(fields.state_ui_A) ? fields.state_ui_A : last.state_ui_A,
+        state_ui_B: Number.isFinite(fields.state_ui_B) ? fields.state_ui_B : last.state_ui_B,
+        state_u_A: Number.isFinite(fields.state_u_A) ? fields.state_u_A : last.state_u_A,
+        state_u_B: Number.isFinite(fields.state_u_B) ? fields.state_u_B : last.state_u_B,
+        state_slack_A: Number.isFinite(fields.state_slack_A) ? fields.state_slack_A : last.state_slack_A,
+        state_slack_B: Number.isFinite(fields.state_slack_B) ? fields.state_slack_B : last.state_slack_B,
         controller_type: Number.isFinite(fields.controller_type) ? fields.controller_type : last.controller_type,
         tension_state_A: Number.isFinite(fields.tension_state_A) ? fields.tension_state_A : last.tension_state_A,
         tension_state_B: Number.isFinite(fields.tension_state_B) ? fields.tension_state_B : last.tension_state_B,
@@ -2527,6 +3658,10 @@
         elements.stateA.textContent = tensionStateName(latest.tension_state_A);
         elements.stateB.textContent = tensionStateName(latest.tension_state_B);
       }
+      if (latest.run_mode === 5 && enabled) {
+        if (latest.state_slack_A === 1) elements.stateA.textContent = "RETENSION";
+        if (latest.state_slack_B === 1) elements.stateB.textContent = "RETENSION";
+      }
       if (latest.limit_release_A === 1) elements.stateA.textContent = "LIMIT RELEASE";
       if (latest.limit_release_B === 1) elements.stateB.textContent = "LIMIT RELEASE";
       if (latest.jog_active === 1) {
@@ -2544,6 +3679,7 @@
       elements.pwmAValue.textContent = formatPwm(latest.control_pwm_A);
       elements.integralAValue.textContent = formatValue(latest.integral_pwm_A);
       elements.dampingAValue.textContent = formatValue(latest.damping_pwm_A);
+      elements.encoderAValue.textContent = `${formatValue(latest.encoder_turns_A)} / ${Number.isFinite(latest.encoder_count_A) ? Math.round(latest.encoder_count_A) : "--"}`;
       elements.footerPwmA.textContent = formatPwm(latest.control_pwm_A);
       elements.unfilteredBValue.textContent = formatValue(latest.unfiltered_B);
       elements.filteredBValue.textContent = formatValue(latest.pull_B);
@@ -2552,11 +3688,18 @@
       elements.pwmBValue.textContent = formatPwm(latest.control_pwm_B);
       elements.integralBValue.textContent = formatValue(latest.integral_pwm_B);
       elements.dampingBValue.textContent = formatValue(latest.damping_pwm_B);
+      elements.encoderBValue.textContent = `${formatValue(latest.encoder_turns_B)} / ${Number.isFinite(latest.encoder_count_B) ? Math.round(latest.encoder_count_B) : "--"}`;
       elements.footerPwmB.textContent = formatPwm(latest.control_pwm_B);
       elements.commonForceValue.textContent = `${formatValue(latest.common_force)} / ${formatValue(latest.common_target)} gf`;
       elements.differentialForceValue.textContent = `${formatValue(latest.differential_force)} / ${formatValue(latest.differential_target)} gf`;
       elements.commonControlValue.textContent = formatValue(latest.common_control_pwm);
       elements.differentialControlValue.textContent = formatValue(latest.differential_control_pwm);
+      elements.encoderCommonValue.textContent = `${formatValue(latest.encoder_common_turns)} / ${formatValue(latest.encoder_common_target)} turn`;
+      elements.encoderDifferentialValue.textContent = `${formatValue(latest.encoder_differential_turns)} / ${formatValue(latest.encoder_differential_target)} turn`;
+      elements.encoderForceValue.textContent = `${formatValue(latest.encoder_force_difference)} / ${formatValue(latest.encoder_force_target)} gf`;
+      elements.stateVelocityValue.textContent = `${formatValue(latest.state_v_hat)} m/s`;
+      elements.stateCommandValue.textContent = `${formatValue(latest.state_u_A)} / ${formatValue(latest.state_u_B)}`;
+      elements.stateIntegralValue.textContent = `${formatValue(latest.state_z_A)} / ${formatValue(latest.state_z_B)} N*s`;
       elements.sampleCount.textContent = String(state.samples.length);
       if (Number.isFinite(latest.controller_type)) {
         elements.controllerStatus.textContent = latest.controller_type === 1
@@ -2566,6 +3709,16 @@
             : latest.controller_type === 3
               ? "preload + differential tension PI"
               : "coupled Fc/Fd PID";
+      }
+      if (latest.run_mode === 3) {
+        elements.controllerStatus.textContent = "encoder constant length (inner only)";
+      } else if (latest.run_mode === 4) {
+        elements.controllerStatus.textContent = "encoder constant length + force differential";
+      } else if (latest.run_mode === 5) {
+        elements.controllerStatus.textContent = "state-space LQI + reduced-order observer";
+        elements.stateConfigStatus.textContent = latest.state_ready === 1
+          ? "Firmware reports model and gains ready"
+          : "Firmware reports incomplete state configuration";
       }
       if (state.connected && !state.disconnecting) {
         elements.jogButton.disabled = latest.jog_active === 1;
@@ -2898,8 +4051,45 @@
     elements.applyControllerButton.addEventListener("click", () => {
       applyControllerSettings().catch((error) => setStatus(`Controller update failed: ${error.message}`));
     });
-    elements.startForceButton.addEventListener("click", startForceControl);
-    elements.applyForceButton.addEventListener("click", applyForceSettings);
+    elements.applyStateButton.addEventListener("click", () => {
+      applyCompleteStateSpaceSettings().catch((error) => setStatus(`State-space update failed: ${error.message}`));
+    });
+    elements.startStateButton.addEventListener("click", () => {
+      selectStateSpaceController();
+      startForceControl().catch((error) => setStatus(`State-space start failed: ${error.message}`));
+    });
+    elements.exportStateSetupButton.addEventListener("click", exportStateSpaceSetup);
+    elements.importStateSetupInput.addEventListener("change", () => {
+      importStateSpaceSetup(elements.importStateSetupInput.files?.[0])
+        .catch((error) => setStatus(`Setup import failed: ${error.message}`))
+        .finally(() => { elements.importStateSetupInput.value = ""; });
+    });
+    for (const input of stateSpaceSetupInputs()) {
+      input.addEventListener("input", scheduleStateSpaceSetupAutosave);
+      input.addEventListener("change", scheduleStateSpaceSetupAutosave);
+    }
+    window.addEventListener("beforeunload", () => saveStateSpaceSetupToBrowser(false));
+    elements.startForceButton.addEventListener("click", () => {
+      startForceControl().catch((error) => setStatus(`Force start failed: ${error.message}`));
+    });
+    elements.applyForceButton.addEventListener("click", () => {
+      applyForceSettings().catch((error) => setStatus(`Force update failed: ${error.message}`));
+    });
+    elements.encoderModeSelect.addEventListener("change", () => {
+      updateEncoderLayerUi();
+      setStatus(elements.encoderModeSelect.value === "cascade"
+        ? "Cascaded encoder + force mode selected but not started"
+        : "Encoder-only inner loop selected but not started");
+    });
+    elements.applyEncoderButton.addEventListener("click", () => {
+      applyEncoderSettings().catch((error) => setStatus(`Encoder update failed: ${error.message}`));
+    });
+    elements.updateEncoderTargetButton.addEventListener("click", () => {
+      updateEncoderTargets().catch((error) => setStatus(`Encoder target update failed: ${error.message}`));
+    });
+    elements.startEncoderButton.addEventListener("click", () => {
+      startEncoderControl().catch((error) => setStatus(`Encoder start failed: ${error.message}`));
+    });
     elements.pathFileInput.addEventListener("change", () => {
       loadPathFile(elements.pathFileInput.files?.[0]);
     });

@@ -9,6 +9,7 @@
 #include "LoadCellSensor.h"
 #include "MotorDriver.h"
 #include "NetworkConsole.h"
+#include "QuadratureEncoder.h"
 #include "SpiRobsConfig.h"
 
 #define Serial spirobs::networkConsole()
@@ -27,10 +28,13 @@ constexpr uint32_t kLoadCellReconnectIntervalMs = 1000;
 constexpr uint32_t kHeartbeatTimeoutMs = 2500;
 constexpr uint32_t kForceSampleTimeoutMs = 100;
 constexpr float kMillisPerSecond = 1000.0f;
+constexpr float kSecondsPerMillisecond = 0.001f;
+constexpr float kGramForceToNewton = 0.00980665f;
+constexpr float kTwoPi = 6.28318530718f;
 
 constexpr int kDefaultTestPwm = 25;
 constexpr int kMaxTestPwm = 80;
-constexpr int kMaxControlPwm = 127;
+constexpr int kMaxControlPwm = static_cast<int>(kMaxDuty);
 constexpr int kMaxTunableForcePwm = 40;
 constexpr int kMaxForceReleasePwm = 20;
 constexpr int kMaxCommonControlPwm = 25;
@@ -38,10 +42,30 @@ constexpr int kMaxDifferentialControlPwm = 25;
 constexpr int kMaxJogPwm = 25;
 constexpr int kStoppedPwm = 0;
 constexpr int kMaxPwmStepPerControl = 1;
+constexpr float kEncoderPwmSlewPerSecond = 200.0f;
 constexpr float kMaxFreshSampleDtS = 0.100f;
 constexpr uint32_t kDefaultJogDurationMs = 150;
 constexpr uint32_t kMinimumJogDurationMs = 50;
 constexpr uint32_t kMaximumJogDurationMs = 500;
+
+constexpr float kDefaultEncoderCommonKpPwmPerTurn = 2000.0f;
+constexpr float kDefaultEncoderCommonKdPwmPerTurnPerSecond = 2.0f;
+constexpr float kDefaultEncoderDifferentialKpPwmPerTurn = 2000.0f;
+constexpr float kDefaultEncoderDifferentialKdPwmPerTurnPerSecond = 2.0f;
+constexpr float kDefaultEncoderDeadbandTurns = 0.001f;
+constexpr int kDefaultEncoderMaxPwm = 35;
+constexpr int kMaxTunableEncoderPwm = kMaxControlPwm;
+constexpr float kDefaultDifferentialTargetRateTurnsPerSecond = 0.10f;
+constexpr float kDefaultMaximumDifferentialOffsetTurns = 0.25f;
+constexpr float kDefaultOuterKpTurnsPerGf = 0.0005f;
+constexpr float kDefaultOuterKiTurnsPerGfSecond = 0.0001f;
+constexpr float kDefaultOuterOffsetRateTurnsPerSecond = 0.02f;
+constexpr float kDefaultEncoderForceLimitGf = 300.0f;
+constexpr float kEncoderVelocityFilterAlpha = 0.20f;
+constexpr float kEncoderRunawayErrorTurns = 0.50f;
+constexpr float kEncoderStallErrorTurns = 0.01f;
+constexpr int kEncoderStallMinimumPwm = 8;
+constexpr uint32_t kEncoderStallTimeoutMs = 500;
 
 constexpr int kMotorAPullOutputSign = -1;
 constexpr int kMotorBPullOutputSign = 1;
@@ -87,6 +111,23 @@ constexpr int kTensionRunningFrictionPwm = 4;
 constexpr float kTensionSlackExitHysteresisGf = 3.0f;
 constexpr float kTensionIntegralLimitFraction = 0.60f;
 
+// State-space mode deliberately has no guessed plant or gain defaults. The
+// dashboard must send a complete model and both gain rows before Start can
+// arm the controller. This keeps an incomplete experimental LQI setup from
+// becoming a motor command.
+constexpr float kDefaultStateObserverBandwidthPerSecond = 10.0f;
+constexpr float kDefaultStateSlackForceGf = 5.0f;
+constexpr float kDefaultStateRecoverForceGf = 15.0f;
+constexpr float kDefaultStateRetensionGainPerGf = 0.02f;
+constexpr float kDefaultStateIntegralLimitNewtonSeconds = 1.0f;
+constexpr float kDefaultStateForceRateFilterAlpha = 0.15f;
+constexpr float kDefaultStateEncoderVelocityFilterAlpha = 0.20f;
+constexpr float kDefaultStatePwmSlewPerSecond = 80.0f;
+constexpr int kDefaultStateMaximumPwm = 25;
+// State-space tuning may use the full 8-bit motor-driver range. Do not reuse
+// the conservative 40-PWM ceiling from the legacy force-controller tests.
+constexpr int kMaximumStatePwm = kMaxControlPwm;
+
 constexpr uint16_t kCommandBufferSize = 192;
 constexpr uint8_t kConfigPrecision = 3;
 
@@ -101,6 +142,9 @@ enum class RunMode {
   kManualPwm,
   kForceControl,
   kJogTest,
+  kEncoderInner,
+  kEncoderForceCascade,
+  kStateSpaceForce,
 };
 
 enum class JogAxis {
@@ -184,11 +228,113 @@ struct TensionCableController {
   float frictionPwm = 0.0f;
 };
 
+struct EncoderControllerTuning {
+  float countsPerTurnA = kEncoderCountsPerTurnA;
+  float countsPerTurnB = kEncoderCountsPerTurnB;
+  int countSignA = kEncoderAPullCountSign;
+  int countSignB = kEncoderBPullCountSign;
+  float commonKp = kDefaultEncoderCommonKpPwmPerTurn;
+  float commonKd = kDefaultEncoderCommonKdPwmPerTurnPerSecond;
+  float differentialKp = kDefaultEncoderDifferentialKpPwmPerTurn;
+  float differentialKd = kDefaultEncoderDifferentialKdPwmPerTurnPerSecond;
+  float deadbandTurns = kDefaultEncoderDeadbandTurns;
+  int maxPwm = kDefaultEncoderMaxPwm;
+  float differentialTargetRate = kDefaultDifferentialTargetRateTurnsPerSecond;
+  float maximumDifferentialOffset = kDefaultMaximumDifferentialOffsetTurns;
+  float outerKp = kDefaultOuterKpTurnsPerGf;
+  float outerKi = kDefaultOuterKiTurnsPerGfSecond;
+  float outerOffsetRate = kDefaultOuterOffsetRateTurnsPerSecond;
+  int outerDirection = 1;
+};
+
+struct EncoderControllerState {
+  int32_t countA = 0;
+  int32_t countB = 0;
+  float turnsA = 0.0f;
+  float turnsB = 0.0f;
+  float commonTurns = 0.0f;
+  float differentialTurns = 0.0f;
+  float velocityA = 0.0f;
+  float velocityB = 0.0f;
+  float commonVelocity = 0.0f;
+  float differentialVelocity = 0.0f;
+  float commonTarget = 0.0f;
+  float baseDifferentialTarget = 0.0f;
+  float commandedDifferentialOffset = 0.0f;
+  float desiredOuterDifferentialOffset = 0.0f;
+  float outerDifferentialOffset = 0.0f;
+  float differentialTarget = 0.0f;
+  float commonError = 0.0f;
+  float differentialError = 0.0f;
+  float commonControlPwm = 0.0f;
+  float differentialControlPwm = 0.0f;
+  float forceDifference = 0.0f;
+  float forceError = 0.0f;
+  float forceIntegral = 0.0f;
+  int commandPullPwmA = 0;
+  int commandPullPwmB = 0;
+  uint32_t consumedForceSampleA = 0;
+  uint32_t consumedForceSampleB = 0;
+  uint32_t lastOuterUpdateMs = 0;
+  uint32_t lastUpdateMs = 0;
+  uint32_t lastMotionMsA = 0;
+  uint32_t lastMotionMsB = 0;
+  bool initialized = false;
+};
+
+struct StateSpaceControllerConfig {
+  // Plant parameters use SI units: N/m, m, kg*m^2, N*m per normalized
+  // command, N*m*s/rad, kg, and N*s/m respectively.
+  float springStiffness[2] = {0.0f, 0.0f};
+  float winchRadius = 0.0f;
+  float motorInertia[2] = {0.0f, 0.0f};
+  float motorTorquePerCommand[2] = {0.0f, 0.0f};
+  float motorDamping[2] = {0.0f, 0.0f};
+  float bodyMass = 0.0f;
+  float bodyDamping = 0.0f;
+  float observerBandwidth = kDefaultStateObserverBandwidthPerSecond;
+  float stateGain[2][5] = {};
+  float integralGain[2][2] = {};
+  float slackForceGf = kDefaultStateSlackForceGf;
+  float recoverForceGf = kDefaultStateRecoverForceGf;
+  float retensionGainPerGf = kDefaultStateRetensionGainPerGf;
+  float integralLimitNewtonSeconds = kDefaultStateIntegralLimitNewtonSeconds;
+  float forceRateFilterAlpha = kDefaultStateForceRateFilterAlpha;
+  float encoderVelocityFilterAlpha = kDefaultStateEncoderVelocityFilterAlpha;
+  float pwmSlewPerSecond = kDefaultStatePwmSlewPerSecond;
+  int maximumPwm = kDefaultStateMaximumPwm;
+  bool modelConfigured = false;
+  bool gainRowConfigured[2] = {false, false};
+  bool integralGainConfigured = false;
+};
+
+struct StateSpaceControllerState {
+  float omegaRadPerSecond[2] = {0.0f, 0.0f};
+  float previousTurns[2] = {0.0f, 0.0f};
+  float previousForceNewton[2] = {0.0f, 0.0f};
+  float filteredForceRateNewtonPerSecond[2] = {0.0f, 0.0f};
+  float estimatedBodyVelocity = 0.0f;
+  float integralErrorNewtonSeconds[2] = {0.0f, 0.0f};
+  float feedforwardCommand[2] = {0.0f, 0.0f};
+  float feedbackCommand[2] = {0.0f, 0.0f};
+  float integralCommand[2] = {0.0f, 0.0f};
+  float normalizedCommand[2] = {0.0f, 0.0f};
+  float slewedPullPwm[2] = {0.0f, 0.0f};
+  int commandPullPwm[2] = {0, 0};
+  uint32_t consumedSampleCountA = 0;
+  uint32_t consumedSampleCountB = 0;
+  uint32_t lastUpdateMs = 0;
+  bool slack[2] = {false, false};
+  bool initialized = false;
+};
+
 MotorDriver motorA(kMotorAPwmPin, kMotorADirPin, kMotorAPwmChannel);
 MotorDriver motorB(kMotorBPwmPin, kMotorBDirPin, kMotorBPwmChannel);
 TwoWire loadCellWireB(1);
 LoadCellSensor loadCellA(Wire, kLoadCellASdaPin, kLoadCellASclPin);
 LoadCellSensor loadCellB(loadCellWireB, kLoadCellBSdaPin, kLoadCellBSclPin);
+QuadratureEncoder encoderA(kEncoderAChannelAPin, kEncoderAChannelBPin);
+QuadratureEncoder encoderB(kEncoderBChannelAPin, kEncoderBChannelBPin);
 
 MotorSelection selection = MotorSelection::kMotorA;
 RunMode runMode = RunMode::kManualPwm;
@@ -199,6 +345,13 @@ TensionCableController tensionA;
 TensionCableController tensionB;
 ForceControllerType forceControllerType = ForceControllerType::kCoupledPid;
 ControllerTuning controllerTuning;
+EncoderControllerTuning encoderTuning;
+EncoderControllerState encoderControl;
+StateSpaceControllerConfig stateSpaceConfig;
+StateSpaceControllerState stateSpaceControl;
+float requestedDifferentialOffsetTurns = 0.0f;
+float requestedForceDifferenceGf = 0.0f;
+float encoderForceLimitGf = kDefaultEncoderForceLimitGf;
 JogAxis jogAxis = JogAxis::kCommon;
 int jogDirection = 1;
 int jogCommandPwmA = 0;
@@ -239,6 +392,12 @@ const char* selectionName() {
 
 const char* runModeName() {
   switch (runMode) {
+    case RunMode::kStateSpaceForce:
+      return "state";
+    case RunMode::kEncoderForceCascade:
+      return "encoder_force";
+    case RunMode::kEncoderInner:
+      return "encoder_inner";
     case RunMode::kJogTest:
       return "jog";
     case RunMode::kForceControl:
@@ -250,10 +409,43 @@ const char* runModeName() {
 }
 
 int runModeTelemetryId() {
+  if (runMode == RunMode::kStateSpaceForce) {
+    return 5;
+  }
+  if (runMode == RunMode::kEncoderForceCascade) {
+    return 4;
+  }
+  if (runMode == RunMode::kEncoderInner) {
+    return 3;
+  }
   if (runMode == RunMode::kJogTest) {
     return 2;
   }
   return runMode == RunMode::kForceControl ? 1 : 0;
+}
+
+bool encoderControlMode() {
+  return runMode == RunMode::kEncoderInner ||
+         runMode == RunMode::kEncoderForceCascade;
+}
+
+bool encoderForceCascadeMode() {
+  return runMode == RunMode::kEncoderForceCascade;
+}
+
+bool stateSpaceForceMode() {
+  return runMode == RunMode::kStateSpaceForce;
+}
+
+bool forceFeedbackMode() {
+  return runMode == RunMode::kForceControl || stateSpaceForceMode();
+}
+
+bool stateSpaceConfigurationValid() {
+  return stateSpaceConfig.modelConfigured &&
+         stateSpaceConfig.gainRowConfigured[0] &&
+         stateSpaceConfig.gainRowConfigured[1] &&
+         stateSpaceConfig.integralGainConfigured;
 }
 
 const char* jogAxisName() {
@@ -387,6 +579,38 @@ void resetForceControllers() {
   resetTensionControllers();
 }
 
+void resetEncoderController() {
+  encoderControl = EncoderControllerState{};
+}
+
+void resetStateSpaceController() {
+  stateSpaceControl = StateSpaceControllerState{};
+}
+
+float encoderTurns(int32_t count, float countsPerTurn, int countSign) {
+  return countsPerTurn > 0.0f
+             ? static_cast<float>(countSign) * static_cast<float>(count) / countsPerTurn
+             : 0.0f;
+}
+
+bool encoderConfigurationValid() {
+  return encoderTuning.countsPerTurnA >= 1.0f &&
+         encoderTuning.countsPerTurnB >= 1.0f;
+}
+
+void readEncoderCoordinates() {
+  encoderControl.countA = encoderA.count();
+  encoderControl.countB = encoderB.count();
+  encoderControl.turnsA = encoderTurns(encoderControl.countA,
+                                       encoderTuning.countsPerTurnA,
+                                       encoderTuning.countSignA);
+  encoderControl.turnsB = encoderTurns(encoderControl.countB,
+                                       encoderTuning.countsPerTurnB,
+                                       encoderTuning.countSignB);
+  encoderControl.commonTurns = 0.5f * (encoderControl.turnsA + encoderControl.turnsB);
+  encoderControl.differentialTurns = 0.5f * (encoderControl.turnsA - encoderControl.turnsB);
+}
+
 void applyMotorOutputs(int pwmA, int pwmB) {
   outputPwmA = constrain(pwmA, -static_cast<int>(kMaxControlPwm), static_cast<int>(kMaxControlPwm));
   outputPwmB = constrain(pwmB, -static_cast<int>(kMaxControlPwm), static_cast<int>(kMaxControlPwm));
@@ -402,7 +626,7 @@ void stopMotorDrivers() {
 }
 
 void printHardwareSummary() {
-  Serial.println(F("ESP32 Pololu G2 two-motor dashboard + dual force control"));
+  Serial.println(F("ESP32 two-motor dashboard + force and encoder differential control"));
   Serial.println(F("Force unit: gf (gram-force)"));
 
   Serial.print(F("Motor A PWM pin: "));
@@ -424,6 +648,16 @@ void printHardwareSummary() {
   Serial.print(kLoadCellBSdaPin);
   Serial.print(F(" SCL GPIO"));
   Serial.println(kLoadCellBSclPin);
+
+  Serial.print(F("Encoder A channels GPIO"));
+  Serial.print(kEncoderAChannelAPin);
+  Serial.print(F(" / GPIO"));
+  Serial.println(kEncoderAChannelBPin);
+
+  Serial.print(F("Encoder B channels GPIO"));
+  Serial.print(kEncoderBChannelAPin);
+  Serial.print(F(" / GPIO"));
+  Serial.println(kEncoderBChannelBPin);
 }
 
 void printConfig() {
@@ -529,6 +763,114 @@ void printConfig() {
   Serial.print(kMotorBPwmPin);
   Serial.print(F("\tmotor_B_dir_pin:"));
   Serial.print(kMotorBDirPin);
+  Serial.print(F("\tencoder_A_channel_A_pin:"));
+  Serial.print(kEncoderAChannelAPin);
+  Serial.print(F("\tencoder_A_channel_B_pin:"));
+  Serial.print(kEncoderAChannelBPin);
+  Serial.print(F("\tencoder_B_channel_A_pin:"));
+  Serial.print(kEncoderBChannelAPin);
+  Serial.print(F("\tencoder_B_channel_B_pin:"));
+  Serial.print(kEncoderBChannelBPin);
+  Serial.print(F("\tencoder_counts_per_turn_A:"));
+  Serial.print(encoderTuning.countsPerTurnA, 1);
+  Serial.print(F("\tencoder_counts_per_turn_B:"));
+  Serial.print(encoderTuning.countsPerTurnB, 1);
+  Serial.print(F("\tencoder_count_sign_A:"));
+  Serial.print(encoderTuning.countSignA);
+  Serial.print(F("\tencoder_count_sign_B:"));
+  Serial.print(encoderTuning.countSignB);
+  Serial.print(F("\tencoder_common_kp:"));
+  Serial.print(encoderTuning.commonKp, kConfigPrecision);
+  Serial.print(F("\tencoder_common_kd:"));
+  Serial.print(encoderTuning.commonKd, kConfigPrecision);
+  Serial.print(F("\tencoder_differential_kp:"));
+  Serial.print(encoderTuning.differentialKp, kConfigPrecision);
+  Serial.print(F("\tencoder_differential_kd:"));
+  Serial.print(encoderTuning.differentialKd, kConfigPrecision);
+  Serial.print(F("\tencoder_deadband_turns:"));
+  Serial.print(encoderTuning.deadbandTurns, 5);
+  Serial.print(F("\tencoder_max_pwm:"));
+  Serial.print(encoderTuning.maxPwm);
+  Serial.print(F("\tencoder_pwm_limit:"));
+  Serial.print(kMaxTunableEncoderPwm);
+  Serial.print(F("\tencoder_target_rate_turns_s:"));
+  Serial.print(encoderTuning.differentialTargetRate, kConfigPrecision);
+  Serial.print(F("\tencoder_maximum_offset_turns:"));
+  Serial.print(encoderTuning.maximumDifferentialOffset, kConfigPrecision);
+  Serial.print(F("\tencoder_outer_kp_turns_per_gf:"));
+  Serial.print(encoderTuning.outerKp, 6);
+  Serial.print(F("\tencoder_outer_ki_turns_per_gf_s:"));
+  Serial.print(encoderTuning.outerKi, 6);
+  Serial.print(F("\tencoder_outer_rate_turns_s:"));
+  Serial.print(encoderTuning.outerOffsetRate, kConfigPrecision);
+  Serial.print(F("\tencoder_outer_direction:"));
+  Serial.print(encoderTuning.outerDirection);
+  Serial.print(F("\tencoder_force_limit_gf:"));
+  Serial.print(encoderForceLimitGf, kConfigPrecision);
+  Serial.print(F("\tstate_model_configured:"));
+  Serial.print(stateSpaceConfig.modelConfigured ? 1 : 0);
+  Serial.print(F("\tstate_gains_configured:"));
+  Serial.print(stateSpaceConfigurationValid() ? 1 : 0);
+  Serial.print(F("\tstate_k1_n_m:"));
+  Serial.print(stateSpaceConfig.springStiffness[0], 6);
+  Serial.print(F("\tstate_k2_n_m:"));
+  Serial.print(stateSpaceConfig.springStiffness[1], 6);
+  Serial.print(F("\tstate_radius_m:"));
+  Serial.print(stateSpaceConfig.winchRadius, 6);
+  Serial.print(F("\tstate_j1_kg_m2:"));
+  Serial.print(stateSpaceConfig.motorInertia[0], 8);
+  Serial.print(F("\tstate_j2_kg_m2:"));
+  Serial.print(stateSpaceConfig.motorInertia[1], 8);
+  Serial.print(F("\tstate_kt1_nm_cmd:"));
+  Serial.print(stateSpaceConfig.motorTorquePerCommand[0], 6);
+  Serial.print(F("\tstate_kt2_nm_cmd:"));
+  Serial.print(stateSpaceConfig.motorTorquePerCommand[1], 6);
+  Serial.print(F("\tstate_b1_nms_rad:"));
+  Serial.print(stateSpaceConfig.motorDamping[0], 8);
+  Serial.print(F("\tstate_b2_nms_rad:"));
+  Serial.print(stateSpaceConfig.motorDamping[1], 8);
+  Serial.print(F("\tstate_mass_kg:"));
+  Serial.print(stateSpaceConfig.bodyMass, 6);
+  Serial.print(F("\tstate_bx_ns_m:"));
+  Serial.print(stateSpaceConfig.bodyDamping, 6);
+  Serial.print(F("\tstate_observer_bandwidth_s:"));
+  Serial.print(stateSpaceConfig.observerBandwidth, 6);
+  for (uint8_t motor = 0; motor < 2; ++motor) {
+    for (uint8_t stateIndex = 0; stateIndex < 5; ++stateIndex) {
+      Serial.print(F("\tstate_kx"));
+      Serial.print(motor + 1);
+      Serial.print(stateIndex + 1);
+      Serial.print(F(":"));
+      Serial.print(stateSpaceConfig.stateGain[motor][stateIndex], 8);
+    }
+  }
+  for (uint8_t motor = 0; motor < 2; ++motor) {
+    for (uint8_t integralIndex = 0; integralIndex < 2; ++integralIndex) {
+      Serial.print(F("\tstate_ki"));
+      Serial.print(motor + 1);
+      Serial.print(integralIndex + 1);
+      Serial.print(F(":"));
+      Serial.print(stateSpaceConfig.integralGain[motor][integralIndex], 8);
+    }
+  }
+  Serial.print(F("\tstate_slack_gf:"));
+  Serial.print(stateSpaceConfig.slackForceGf, kConfigPrecision);
+  Serial.print(F("\tstate_recover_gf:"));
+  Serial.print(stateSpaceConfig.recoverForceGf, kConfigPrecision);
+  Serial.print(F("\tstate_retension_gain_per_gf:"));
+  Serial.print(stateSpaceConfig.retensionGainPerGf, 6);
+  Serial.print(F("\tstate_integral_limit_ns:"));
+  Serial.print(stateSpaceConfig.integralLimitNewtonSeconds, 6);
+  Serial.print(F("\tstate_force_filter_alpha:"));
+  Serial.print(stateSpaceConfig.forceRateFilterAlpha, 6);
+  Serial.print(F("\tstate_velocity_filter_alpha:"));
+  Serial.print(stateSpaceConfig.encoderVelocityFilterAlpha, 6);
+  Serial.print(F("\tstate_pwm_slew_per_s:"));
+  Serial.print(stateSpaceConfig.pwmSlewPerSecond, 3);
+  Serial.print(F("\tstate_max_pwm:"));
+  Serial.print(stateSpaceConfig.maximumPwm);
+  Serial.print(F("\tstate_pwm_limit:"));
+  Serial.print(kMaximumStatePwm);
   Serial.print(F("\tsensor_A_sda_pin:"));
   Serial.print(kLoadCellASdaPin);
   Serial.print(F("\tsensor_A_scl_pin:"));
@@ -550,6 +892,9 @@ void printHelp() {
   Serial.println(F("  hb             heartbeat from dashboard while running"));
   Serial.println(F("  mode pwm       use manual PWM mode"));
   Serial.println(F("  mode force     use dual force mode"));
+  Serial.println(F("  mode state     use model-based state-feedback LQI force mode"));
+  Serial.println(F("  mode encoder   hold total length; manual differential offset"));
+  Serial.println(F("  mode cascade   encoder inner loop + load-cell force-difference outer loop"));
   Serial.println(F("  start          enable outputs in the selected mode"));
   Serial.println(F("  stop           stop both motors"));
   Serial.println(F("  sel a|b|both   select motors for manual PWM mode"));
@@ -561,6 +906,17 @@ void printHelp() {
   Serial.println(F("  jog AXIS DIR PWM MS MAX_A MAX_B  one safe common/differential pulse"));
   Serial.println(F("  control TYPE KP1 KI1 KD1 KP2 KI2 KD2 BAND MAX1 MAX2 PULL RELEASE"));
   Serial.println(F("    TYPE tension: A/B PI; PULL=A breakaway PWM, RELEASE=B breakaway PWM"));
+  Serial.println(F("  encoder_config CPR_A CPR_B SIGN_A SIGN_B"));
+  Serial.println(F("  encoder_inner KPC KDC KPD KDD BAND MAXPWM RATE MAXOFFSET"));
+  Serial.println(F("  encoder_outer KP KI RATE DIRECTION"));
+  Serial.println(F("  encoder_diff TURNS   differential offset from the captured start"));
+  Serial.println(F("  encoder_force GF     target force difference F_A-F_B"));
+  Serial.println(F("  encoder_limit GF     cascaded-mode cutoff for either load cell"));
+  Serial.println(F("  state_model K1 K2 R J1 J2 KT1 KT2 B1 B2 M BX OBS_BW"));
+  Serial.println(F("  state_kx ROW KF1 KF2 KW1 KW2 KV"));
+  Serial.println(F("  state_ki KI11 KI12 KI21 KI22"));
+  Serial.println(F("  state_slack FSLACK FRECOVER KRET INT_LIMIT MAXPWM"));
+  Serial.println(F("  state_dynamics FORCE_ALPHA VELOCITY_ALPHA PWM_PER_SECOND"));
   Serial.println(F("  tare           set current load-cell readings as zero"));
   Serial.println(F("  ?              print config and help"));
 }
@@ -624,6 +980,8 @@ void stopOutputs(const __FlashStringHelper* reason) {
   outputEnabled = false;
   resetJogTest();
   resetForceControllers();
+  resetEncoderController();
+  resetStateSpaceController();
   stopMotorDrivers();
 
   Serial.print(F("Motors stopped: "));
@@ -631,17 +989,65 @@ void stopOutputs(const __FlashStringHelper* reason) {
 }
 
 void startOutputs() {
-  if (runMode == RunMode::kForceControl &&
+  if ((forceFeedbackMode() || encoderForceCascadeMode()) &&
       (!loadCellCalibrationIsSaved('A') || !loadCellCalibrationIsSaved('B'))) {
     stopOutputs(F("saved signed gf calibration required for both load cells"));
     return;
   }
 
+  if (encoderForceCascadeMode() && (!latestSampleA.valid || !latestSampleB.valid)) {
+    stopOutputs(F("both load cells must be valid for cascaded encoder-force control"));
+    return;
+  }
+
+  if (encoderControlMode() && !encoderConfigurationValid()) {
+    stopOutputs(F("set x4 encoder counts-per-turn for A and B before starting"));
+    return;
+  }
+
+  if (stateSpaceForceMode() && !stateSpaceConfigurationValid()) {
+    stopOutputs(F("state-space model and Kx/Ki gains must be applied before starting"));
+    return;
+  }
+
+  if (stateSpaceForceMode() && (!latestSampleA.valid || !latestSampleB.valid)) {
+    stopOutputs(F("both load cells must be valid for state-space force control"));
+    return;
+  }
+
+  if (stateSpaceForceMode() && !encoderConfigurationValid()) {
+    stopOutputs(F("set x4 encoder counts-per-turn for A and B before state-space start"));
+    return;
+  }
+
   const uint32_t nowMs = millis();
   resetForceControllers();
-  if (runMode == RunMode::kForceControl) {
+  resetEncoderController();
+  resetStateSpaceController();
+  if (forceFeedbackMode() || encoderForceCascadeMode()) {
     forceA.lastFreshUpdateMs = nowMs;
     forceB.lastFreshUpdateMs = nowMs;
+  }
+  if (encoderControlMode()) {
+    readEncoderCoordinates();
+    encoderControl.commonTarget = encoderControl.commonTurns;
+    encoderControl.baseDifferentialTarget = encoderControl.differentialTurns;
+    encoderControl.differentialTarget = encoderControl.differentialTurns;
+    encoderControl.lastUpdateMs = nowMs;
+    encoderControl.lastMotionMsA = nowMs;
+    encoderControl.lastMotionMsB = nowMs;
+    encoderControl.initialized = true;
+  }
+  if (stateSpaceForceMode()) {
+    readEncoderCoordinates();
+    stateSpaceControl.previousTurns[0] = encoderControl.turnsA;
+    stateSpaceControl.previousTurns[1] = encoderControl.turnsB;
+    stateSpaceControl.previousForceNewton[0] = pullForceA(latestSampleA) * kGramForceToNewton;
+    stateSpaceControl.previousForceNewton[1] = pullForceB(latestSampleB) * kGramForceToNewton;
+    stateSpaceControl.consumedSampleCountA = latestSampleA.sampleCount;
+    stateSpaceControl.consumedSampleCountB = latestSampleB.sampleCount;
+    stateSpaceControl.lastUpdateMs = nowMs;
+    stateSpaceControl.initialized = true;
   }
   outputEnabled = true;
   lastHeartbeatMs = nowMs;
@@ -657,7 +1063,18 @@ void startOutputs() {
   Serial.print(F(" target_B="));
   Serial.print(forceB.requestedForce, 3);
   Serial.print(F(" controller="));
-  Serial.println(forceControllerName());
+  Serial.print(forceControllerName());
+  if (encoderControlMode()) {
+    Serial.print(F(" common_turns="));
+    Serial.print(encoderControl.commonTarget, 5);
+    Serial.print(F(" differential_turns="));
+    Serial.print(encoderControl.baseDifferentialTarget, 5);
+  }
+  if (stateSpaceForceMode()) {
+    Serial.print(F(" state_model=ready max_pwm="));
+    Serial.print(stateSpaceConfig.maximumPwm);
+  }
+  Serial.println();
 }
 
 void setRunMode(RunMode nextMode) {
@@ -665,6 +1082,8 @@ void setRunMode(RunMode nextMode) {
     outputEnabled = false;
     resetJogTest();
     resetForceControllers();
+    resetEncoderController();
+    resetStateSpaceController();
     stopMotorDrivers();
   }
 
@@ -838,6 +1257,18 @@ bool parseFloatPair(const char* text, float& first, float& second) {
   return true;
 }
 
+bool parseNonnegativeFiniteFloat(const char* text, float& value) {
+  char* end = nullptr;
+  value = strtof(text, &end);
+  return end != text && *end == '\0' && isfinite(value) && value >= 0.0f;
+}
+
+bool parseNonnegativeInteger(const char* text, long& value) {
+  char* end = nullptr;
+  value = strtol(text, &end, 10);
+  return end != text && *end == '\0' && value >= 0;
+}
+
 void setSelectionFromCommand(const char* value) {
   while (*value == ' ' || *value == '\t') {
     value++;
@@ -881,7 +1312,308 @@ void setRunModeFromCommand(const char* value) {
     return;
   }
 
-  Serial.println(F("Unknown mode. Use pwm or force."));
+  if (strcmp(value, "state") == 0 || strcmp(value, "state_space") == 0 ||
+      strcmp(value, "lqi") == 0) {
+    setRunMode(RunMode::kStateSpaceForce);
+    return;
+  }
+
+  if (strcmp(value, "encoder") == 0 || strcmp(value, "encoder_inner") == 0 ||
+      strcmp(value, "inner") == 0) {
+    setRunMode(RunMode::kEncoderInner);
+    return;
+  }
+
+  if (strcmp(value, "cascade") == 0 || strcmp(value, "encoder_force") == 0 ||
+      strcmp(value, "full") == 0) {
+    setRunMode(RunMode::kEncoderForceCascade);
+    return;
+  }
+
+  Serial.println(F("Unknown mode. Use pwm, force, state, encoder, or cascade."));
+}
+
+bool parseFiniteFloatTokens(char* values, float* parsed, uint8_t count) {
+  for (uint8_t index = 0; index < count; ++index) {
+    char* token = strtok(index == 0 ? values : nullptr, " \t");
+    if (!token) {
+      return false;
+    }
+    char* end = nullptr;
+    parsed[index] = strtof(token, &end);
+    if (end == token || *end != '\0' || !isfinite(parsed[index])) {
+      return false;
+    }
+  }
+  return strtok(nullptr, " \t") == nullptr;
+}
+
+void stopForStateSettingsChange(const __FlashStringHelper* reason) {
+  if (outputEnabled) {
+    stopOutputs(reason);
+  } else {
+    resetStateSpaceController();
+  }
+}
+
+void setStateModelFromCommand(char* values) {
+  float parsed[12] = {};
+  if (!parseFiniteFloatTokens(values, parsed, 12)) {
+    Serial.println(F("Use: state_model K1 K2 R J1 J2 KT1 KT2 B1 B2 M BX OBS_BW"));
+    return;
+  }
+  if (parsed[0] <= 0.0f || parsed[1] <= 0.0f || parsed[2] <= 0.0f ||
+      parsed[3] <= 0.0f || parsed[4] <= 0.0f || parsed[5] <= 0.0f ||
+      parsed[6] <= 0.0f || parsed[7] < 0.0f || parsed[8] < 0.0f ||
+      parsed[9] <= 0.0f || parsed[10] < 0.0f || parsed[11] < 0.0f) {
+    Serial.println(F("State model rejected: K, R, J, KT, and M must be positive; damping and observer bandwidth must be nonnegative."));
+    return;
+  }
+
+  stopForStateSettingsChange(F("state-space model changed"));
+  stateSpaceConfig.springStiffness[0] = parsed[0];
+  stateSpaceConfig.springStiffness[1] = parsed[1];
+  stateSpaceConfig.winchRadius = parsed[2];
+  stateSpaceConfig.motorInertia[0] = parsed[3];
+  stateSpaceConfig.motorInertia[1] = parsed[4];
+  stateSpaceConfig.motorTorquePerCommand[0] = parsed[5];
+  stateSpaceConfig.motorTorquePerCommand[1] = parsed[6];
+  stateSpaceConfig.motorDamping[0] = parsed[7];
+  stateSpaceConfig.motorDamping[1] = parsed[8];
+  stateSpaceConfig.bodyMass = parsed[9];
+  stateSpaceConfig.bodyDamping = parsed[10];
+  stateSpaceConfig.observerBandwidth = parsed[11];
+  stateSpaceConfig.modelConfigured = true;
+  Serial.println(F("state_model_status:1"));
+}
+
+void setStateGainRowFromCommand(char* values) {
+  float parsed[6] = {};
+  if (!parseFiniteFloatTokens(values, parsed, 6)) {
+    Serial.println(F("Use: state_kx ROW KF1 KF2 KW1 KW2 KV"));
+    return;
+  }
+  const int row = static_cast<int>(roundf(parsed[0]));
+  if ((row != 1 && row != 2) || absFloat(parsed[0] - row) > 0.001f) {
+    Serial.println(F("State Kx rejected: ROW must be 1 or 2."));
+    return;
+  }
+
+  stopForStateSettingsChange(F("state-space Kx changed"));
+  for (uint8_t stateIndex = 0; stateIndex < 5; ++stateIndex) {
+    stateSpaceConfig.stateGain[row - 1][stateIndex] = parsed[stateIndex + 1];
+  }
+  stateSpaceConfig.gainRowConfigured[row - 1] = true;
+  Serial.print(F("state_kx_status:1\trow:"));
+  Serial.println(row);
+}
+
+void setStateIntegralGainFromCommand(char* values) {
+  float parsed[4] = {};
+  if (!parseFiniteFloatTokens(values, parsed, 4)) {
+    Serial.println(F("Use: state_ki KI11 KI12 KI21 KI22"));
+    return;
+  }
+
+  stopForStateSettingsChange(F("state-space Ki changed"));
+  stateSpaceConfig.integralGain[0][0] = parsed[0];
+  stateSpaceConfig.integralGain[0][1] = parsed[1];
+  stateSpaceConfig.integralGain[1][0] = parsed[2];
+  stateSpaceConfig.integralGain[1][1] = parsed[3];
+  stateSpaceConfig.integralGainConfigured = true;
+  Serial.println(F("state_ki_status:1"));
+}
+
+void setStateSlackFromCommand(char* values) {
+  float parsed[5] = {};
+  if (!parseFiniteFloatTokens(values, parsed, 5)) {
+    Serial.println(F("Use: state_slack FSLACK FRECOVER KRET INT_LIMIT MAXPWM"));
+    return;
+  }
+  const int maximumPwm = static_cast<int>(roundf(parsed[4]));
+  if (parsed[0] < 0.0f || parsed[1] <= parsed[0] || parsed[2] < 0.0f ||
+      parsed[3] < 0.0f || maximumPwm < 1 || maximumPwm > kMaximumStatePwm ||
+      absFloat(parsed[4] - maximumPwm) > 0.001f) {
+    Serial.println(F("State slack settings rejected: require 0 <= slack < recover, nonnegative Kret/integral limit, and valid integer max PWM."));
+    return;
+  }
+
+  stopForStateSettingsChange(F("state-space slack settings changed"));
+  stateSpaceConfig.slackForceGf = parsed[0];
+  stateSpaceConfig.recoverForceGf = parsed[1];
+  stateSpaceConfig.retensionGainPerGf = parsed[2];
+  stateSpaceConfig.integralLimitNewtonSeconds = parsed[3];
+  stateSpaceConfig.maximumPwm = maximumPwm;
+  Serial.println(F("state_slack_status:1"));
+}
+
+void setStateDynamicsFromCommand(char* values) {
+  float parsed[3] = {};
+  if (!parseFiniteFloatTokens(values, parsed, 3)) {
+    Serial.println(F("Use: state_dynamics FORCE_ALPHA VELOCITY_ALPHA PWM_PER_SECOND"));
+    return;
+  }
+  if (parsed[0] < 0.0f || parsed[0] > 1.0f ||
+      parsed[1] < 0.0f || parsed[1] > 1.0f ||
+      parsed[2] <= 0.0f || parsed[2] > 10000.0f) {
+    Serial.println(F("State dynamics rejected: filter alphas must be in [0,1] and PWM slew must be in (0,10000]."));
+    return;
+  }
+
+  stopForStateSettingsChange(F("state-space dynamic settings changed"));
+  stateSpaceConfig.forceRateFilterAlpha = parsed[0];
+  stateSpaceConfig.encoderVelocityFilterAlpha = parsed[1];
+  stateSpaceConfig.pwmSlewPerSecond = parsed[2];
+  Serial.println(F("state_dynamics_status:1"));
+}
+
+void stopForEncoderSettingsChange(const __FlashStringHelper* reason) {
+  if (outputEnabled) {
+    stopOutputs(reason);
+  } else {
+    resetEncoderController();
+  }
+}
+
+void setEncoderConfigFromCommand(char* values) {
+  char* tokens[4] = {};
+  for (uint8_t index = 0; index < 4; ++index) {
+    tokens[index] = strtok(index == 0 ? values : nullptr, " \t");
+    if (!tokens[index]) {
+      Serial.println(F("Use: encoder_config CPR_A CPR_B SIGN_A SIGN_B"));
+      return;
+    }
+  }
+
+  const float countsPerTurnA = strtof(tokens[0], nullptr);
+  const float countsPerTurnB = strtof(tokens[1], nullptr);
+  if (!isfinite(countsPerTurnA) || countsPerTurnA < 1.0f ||
+      !isfinite(countsPerTurnB) || countsPerTurnB < 1.0f) {
+    Serial.println(F("Encoder config rejected: x4 counts per winch turn must be at least 1."));
+    return;
+  }
+
+  stopForEncoderSettingsChange(F("encoder configuration changed"));
+  encoderTuning.countsPerTurnA = countsPerTurnA;
+  encoderTuning.countsPerTurnB = countsPerTurnB;
+  encoderTuning.countSignA = atoi(tokens[2]) < 0 ? -1 : 1;
+  encoderTuning.countSignB = atoi(tokens[3]) < 0 ? -1 : 1;
+  printConfig();
+}
+
+void setEncoderInnerFromCommand(char* values) {
+  char* tokens[8] = {};
+  for (uint8_t index = 0; index < 8; ++index) {
+    tokens[index] = strtok(index == 0 ? values : nullptr, " \t");
+    if (!tokens[index]) {
+      Serial.println(F("Use: encoder_inner KPC KDC KPD KDD BAND MAXPWM RATE MAXOFFSET"));
+      return;
+    }
+  }
+
+  float commonKp = 0.0f;
+  float commonKd = 0.0f;
+  float differentialKp = 0.0f;
+  float differentialKd = 0.0f;
+  float deadbandTurns = 0.0f;
+  float differentialTargetRate = 0.0f;
+  float maximumDifferentialOffset = 0.0f;
+  long maxPwm = 0;
+  if (!parseNonnegativeFiniteFloat(tokens[0], commonKp) ||
+      !parseNonnegativeFiniteFloat(tokens[1], commonKd) ||
+      !parseNonnegativeFiniteFloat(tokens[2], differentialKp) ||
+      !parseNonnegativeFiniteFloat(tokens[3], differentialKd) ||
+      !parseNonnegativeFiniteFloat(tokens[4], deadbandTurns) ||
+      !parseNonnegativeInteger(tokens[5], maxPwm) ||
+      !parseNonnegativeFiniteFloat(tokens[6], differentialTargetRate) ||
+      !parseNonnegativeFiniteFloat(tokens[7], maximumDifferentialOffset)) {
+    Serial.println(F("Encoder tuning rejected: values must be finite and nonnegative."));
+    return;
+  }
+
+  stopForEncoderSettingsChange(F("encoder inner-loop tuning changed"));
+  encoderTuning.commonKp = commonKp;
+  encoderTuning.commonKd = commonKd;
+  encoderTuning.differentialKp = differentialKp;
+  encoderTuning.differentialKd = differentialKd;
+  encoderTuning.deadbandTurns = deadbandTurns;
+  encoderTuning.maxPwm = static_cast<int>(min(maxPwm,
+                                              static_cast<long>(kMaxTunableEncoderPwm)));
+  encoderTuning.differentialTargetRate = differentialTargetRate;
+  encoderTuning.maximumDifferentialOffset = maximumDifferentialOffset;
+  requestedDifferentialOffsetTurns = constrain(requestedDifferentialOffsetTurns,
+                                                -encoderTuning.maximumDifferentialOffset,
+                                                encoderTuning.maximumDifferentialOffset);
+  printConfig();
+}
+
+void setEncoderOuterFromCommand(char* values) {
+  char* tokens[4] = {};
+  for (uint8_t index = 0; index < 4; ++index) {
+    tokens[index] = strtok(index == 0 ? values : nullptr, " \t");
+    if (!tokens[index]) {
+      Serial.println(F("Use: encoder_outer KP KI RATE DIRECTION"));
+      return;
+    }
+  }
+
+  float outerKp = 0.0f;
+  float outerKi = 0.0f;
+  float outerOffsetRate = 0.0f;
+  if (!parseNonnegativeFiniteFloat(tokens[0], outerKp) ||
+      !parseNonnegativeFiniteFloat(tokens[1], outerKi) ||
+      !parseNonnegativeFiniteFloat(tokens[2], outerOffsetRate)) {
+    Serial.println(F("Encoder outer tuning rejected: values must be finite and nonnegative."));
+    return;
+  }
+
+  stopForEncoderSettingsChange(F("encoder outer-loop tuning changed"));
+  encoderTuning.outerKp = outerKp;
+  encoderTuning.outerKi = outerKi;
+  encoderTuning.outerOffsetRate = outerOffsetRate;
+  encoderTuning.outerDirection = atoi(tokens[3]) < 0 ? -1 : 1;
+  printConfig();
+}
+
+void setRequestedDifferentialOffset(const char* value) {
+  char* end = nullptr;
+  const float parsed = strtof(value, &end);
+  if (end == value || !isfinite(parsed)) {
+    Serial.println(F("Could not parse encoder differential offset."));
+    return;
+  }
+  requestedDifferentialOffsetTurns = constrain(parsed,
+                                                -encoderTuning.maximumDifferentialOffset,
+                                                encoderTuning.maximumDifferentialOffset);
+  Serial.print(F("Encoder differential offset = "));
+  Serial.println(requestedDifferentialOffsetTurns, 5);
+}
+
+void setRequestedForceDifference(const char* value) {
+  char* end = nullptr;
+  const float parsed = strtof(value, &end);
+  if (end == value || !isfinite(parsed)) {
+    Serial.println(F("Could not parse encoder force difference."));
+    return;
+  }
+  requestedForceDifferenceGf = constrain(parsed, -encoderForceLimitGf, encoderForceLimitGf);
+  Serial.print(F("Encoder outer target F_A-F_B = "));
+  Serial.println(requestedForceDifferenceGf, 3);
+}
+
+void setEncoderForceLimit(const char* value) {
+  char* end = nullptr;
+  const float parsed = strtof(value, &end);
+  if (end == value || !isfinite(parsed) || parsed < 0.0f) {
+    Serial.println(F("Could not parse encoder force limit."));
+    return;
+  }
+  encoderForceLimitGf = parsed;
+  requestedForceDifferenceGf = constrain(requestedForceDifferenceGf,
+                                         -encoderForceLimitGf,
+                                         encoderForceLimitGf);
+  Serial.print(F("Encoder cascaded force cutoff = "));
+  Serial.println(encoderForceLimitGf, 3);
 }
 
 void startJogFromCommand(char* values) {
@@ -1049,12 +1781,69 @@ void handleCommandLine(char* command) {
     return;
   }
 
+  if (strncmp(command, "state_model", 11) == 0) {
+    setStateModelFromCommand(command + 11);
+    return;
+  }
+
+  if (strncmp(command, "state_kx", 8) == 0) {
+    setStateGainRowFromCommand(command + 8);
+    return;
+  }
+
+  if (strncmp(command, "state_ki", 8) == 0) {
+    setStateIntegralGainFromCommand(command + 8);
+    return;
+  }
+
+  if (strncmp(command, "state_slack", 11) == 0) {
+    setStateSlackFromCommand(command + 11);
+    return;
+  }
+
+  if (strncmp(command, "state_dynamics", 14) == 0) {
+    setStateDynamicsFromCommand(command + 14);
+    return;
+  }
+
+  if (strncmp(command, "encoder_config", 14) == 0) {
+    setEncoderConfigFromCommand(command + 14);
+    return;
+  }
+
+  if (strncmp(command, "encoder_inner", 13) == 0) {
+    setEncoderInnerFromCommand(command + 13);
+    return;
+  }
+
+  if (strncmp(command, "encoder_outer", 13) == 0) {
+    setEncoderOuterFromCommand(command + 13);
+    return;
+  }
+
+  if (strncmp(command, "encoder_diff", 12) == 0) {
+    setRequestedDifferentialOffset(command + 12);
+    return;
+  }
+
+  if (strncmp(command, "encoder_force", 13) == 0) {
+    setRequestedForceDifference(command + 13);
+    return;
+  }
+
+  if (strncmp(command, "encoder_limit", 13) == 0) {
+    setEncoderForceLimit(command + 13);
+    return;
+  }
+
   if (strncmp(command, "force", 5) == 0 || strncmp(command, "target", 6) == 0) {
     float targetA = 0.0f;
     float targetB = 0.0f;
     const char* values = command[0] == 'f' ? command + 5 : command + 6;
     if (parseFloatPair(values, targetA, targetB)) {
-      setRunMode(RunMode::kForceControl);
+      if (!stateSpaceForceMode()) {
+        setRunMode(RunMode::kForceControl);
+      }
       setForceTargets(targetA, targetB);
     } else {
       Serial.println(F("Could not parse force targets."));
@@ -1126,7 +1915,10 @@ void pollSerialCommands() {
       commandBuffer[commandLength] = '\0';
       handleCommandLine(commandBuffer);
       commandLength = 0;
-      return;
+      // WebSocket clients send controller setup as a short ordered batch.
+      // Drain every complete queued command in this loop so mode/start cannot
+      // sit behind configuration lines and heartbeat traffic.
+      continue;
     }
 
     if (commandLength < sizeof(commandBuffer) - 1) {
@@ -1148,6 +1940,201 @@ int slewPwm(int currentPwm, int targetPwm) {
   return currentPwm + constrain(targetPwm - currentPwm,
                                 -kMaxPwmStepPerControl,
                                 kMaxPwmStepPerControl);
+}
+
+int slewEncoderPwm(int currentPwm, int targetPwm, float dtS) {
+  const int maximumStep = max(
+      1,
+      static_cast<int>(ceilf(kEncoderPwmSlewPerSecond * max(dtS, 0.0f))));
+  return currentPwm + constrain(targetPwm - currentPwm, -maximumStep, maximumStep);
+}
+
+int slewTensionPwm(int currentPwm, int targetPwm) {
+  // Build breakaway effort gradually, but shed it immediately once the cable
+  // starts moving. If direction must reverse, remove drive now and let the
+  // normal slew limiter build effort in the opposite direction next sample.
+  if ((currentPwm > 0 && targetPwm <= 0) ||
+      (currentPwm < 0 && targetPwm >= 0)) {
+    return 0;
+  }
+  if ((currentPwm > 0 && targetPwm > 0 && targetPwm < currentPwm) ||
+      (currentPwm < 0 && targetPwm < 0 && targetPwm > currentPwm)) {
+    return targetPwm;
+  }
+  return slewPwm(currentPwm, targetPwm);
+}
+
+float moveTowards(float current, float target, float maximumStep) {
+  if (target > current) {
+    return min(target, current + maximumStep);
+  }
+  return max(target, current - maximumStep);
+}
+
+float errorOutsideDeadband(float error, float deadband) {
+  return absFloat(error) <= deadband ? 0.0f : error;
+}
+
+void updateEncoderOuterLoop(const LoadCellSample& sampleA,
+                            const LoadCellSample& sampleB,
+                            float dtS,
+                            uint32_t nowMs) {
+  encoderControl.forceDifference = pullForceA(sampleA) - pullForceB(sampleB);
+  encoderControl.forceError = requestedForceDifferenceGf - encoderControl.forceDifference;
+
+  const bool haveNewPair =
+      sampleA.sampleCount != encoderControl.consumedForceSampleA &&
+      sampleB.sampleCount != encoderControl.consumedForceSampleB;
+  if (haveNewPair && dtS > 0.0f) {
+    encoderControl.consumedForceSampleA = sampleA.sampleCount;
+    encoderControl.consumedForceSampleB = sampleB.sampleCount;
+    const float forceDtS = encoderControl.lastOuterUpdateMs == 0
+                               ? dtS
+                               : constrain((nowMs - encoderControl.lastOuterUpdateMs) *
+                                               kSecondsPerMillisecond,
+                                           0.0001f,
+                                           kMaxFreshSampleDtS);
+    encoderControl.lastOuterUpdateMs = nowMs;
+    const float activeError = errorOutsideDeadband(encoderControl.forceError, 1.0f);
+    encoderControl.forceIntegral += activeError * forceDtS;
+    if (encoderTuning.outerKi > 0.0f) {
+      const float integralLimit = encoderTuning.maximumDifferentialOffset /
+                                  encoderTuning.outerKi;
+      encoderControl.forceIntegral = constrain(encoderControl.forceIntegral,
+                                               -integralLimit,
+                                               integralLimit);
+    } else {
+      encoderControl.forceIntegral = 0.0f;
+    }
+    const float unconstrainedOffset = static_cast<float>(encoderTuning.outerDirection) *
+        (encoderTuning.outerKp * activeError +
+         encoderTuning.outerKi * encoderControl.forceIntegral);
+    encoderControl.desiredOuterDifferentialOffset = constrain(
+        unconstrainedOffset,
+        -encoderTuning.maximumDifferentialOffset,
+        encoderTuning.maximumDifferentialOffset);
+  }
+
+  encoderControl.outerDifferentialOffset = moveTowards(
+      encoderControl.outerDifferentialOffset,
+      encoderControl.desiredOuterDifferentialOffset,
+      encoderTuning.outerOffsetRate * dtS);
+}
+
+bool updateEncoderController(const LoadCellSample& sampleA,
+                             const LoadCellSample& sampleB,
+                             uint32_t nowMs) {
+  if (!encoderControl.initialized) {
+    stopOutputs(F("encoder controller not initialized"));
+    return false;
+  }
+
+  const float dtS = constrain((nowMs - encoderControl.lastUpdateMs) *
+                                  kSecondsPerMillisecond,
+                              0.0001f,
+                              kMaxFreshSampleDtS);
+  encoderControl.lastUpdateMs = nowMs;
+  const int32_t previousCountA = encoderControl.countA;
+  const int32_t previousCountB = encoderControl.countB;
+  const float previousTurnsA = encoderControl.turnsA;
+  const float previousTurnsB = encoderControl.turnsB;
+  readEncoderCoordinates();
+
+  const float instantaneousVelocityA = (encoderControl.turnsA - previousTurnsA) / dtS;
+  const float instantaneousVelocityB = (encoderControl.turnsB - previousTurnsB) / dtS;
+  encoderControl.velocityA +=
+      (instantaneousVelocityA - encoderControl.velocityA) * kEncoderVelocityFilterAlpha;
+  encoderControl.velocityB +=
+      (instantaneousVelocityB - encoderControl.velocityB) * kEncoderVelocityFilterAlpha;
+  encoderControl.commonVelocity = 0.5f * (encoderControl.velocityA + encoderControl.velocityB);
+  encoderControl.differentialVelocity = 0.5f * (encoderControl.velocityA - encoderControl.velocityB);
+
+  if (encoderForceCascadeMode()) {
+    updateEncoderOuterLoop(sampleA, sampleB, dtS, nowMs);
+  } else {
+    // Encoder-only operation deliberately has no load-cell dependency. The
+    // main loop also pauses I2C sampling/reconnect work while this mode runs.
+    encoderControl.forceDifference = 0.0f;
+    encoderControl.forceError = 0.0f;
+    encoderControl.forceIntegral = 0.0f;
+    encoderControl.desiredOuterDifferentialOffset = 0.0f;
+    encoderControl.outerDifferentialOffset = 0.0f;
+  }
+
+  const float desiredDifferentialOffset = constrain(
+      requestedDifferentialOffsetTurns + encoderControl.outerDifferentialOffset,
+      -encoderTuning.maximumDifferentialOffset,
+      encoderTuning.maximumDifferentialOffset);
+  encoderControl.commandedDifferentialOffset = moveTowards(
+      encoderControl.commandedDifferentialOffset,
+      desiredDifferentialOffset,
+      encoderTuning.differentialTargetRate * dtS);
+  encoderControl.differentialTarget = encoderControl.baseDifferentialTarget +
+                                      encoderControl.commandedDifferentialOffset;
+  encoderControl.commonError = encoderControl.commonTarget - encoderControl.commonTurns;
+  encoderControl.differentialError = encoderControl.differentialTarget -
+                                     encoderControl.differentialTurns;
+
+  const float motorErrorA = encoderControl.commonError + encoderControl.differentialError;
+  const float motorErrorB = encoderControl.commonError - encoderControl.differentialError;
+  if (absFloat(motorErrorA) > kEncoderRunawayErrorTurns ||
+      absFloat(motorErrorB) > kEncoderRunawayErrorTurns) {
+    stopOutputs(F("encoder position error runaway"));
+    return false;
+  }
+
+  const float commonError = errorOutsideDeadband(encoderControl.commonError,
+                                                 encoderTuning.deadbandTurns);
+  const float differentialError = errorOutsideDeadband(encoderControl.differentialError,
+                                                       encoderTuning.deadbandTurns);
+  encoderControl.commonControlPwm = constrain(
+      encoderTuning.commonKp * commonError -
+          encoderTuning.commonKd * encoderControl.commonVelocity,
+      -static_cast<float>(encoderTuning.maxPwm),
+      static_cast<float>(encoderTuning.maxPwm));
+  encoderControl.differentialControlPwm = constrain(
+      encoderTuning.differentialKp * differentialError -
+          encoderTuning.differentialKd * encoderControl.differentialVelocity,
+      -static_cast<float>(encoderTuning.maxPwm),
+      static_cast<float>(encoderTuning.maxPwm));
+
+  const int targetPwmA = constrain(
+      static_cast<int>(lroundf(encoderControl.commonControlPwm +
+                               encoderControl.differentialControlPwm)),
+      -encoderTuning.maxPwm,
+      encoderTuning.maxPwm);
+  const int targetPwmB = constrain(
+      static_cast<int>(lroundf(encoderControl.commonControlPwm -
+                               encoderControl.differentialControlPwm)),
+      -encoderTuning.maxPwm,
+      encoderTuning.maxPwm);
+  encoderControl.commandPullPwmA = slewEncoderPwm(
+      encoderControl.commandPullPwmA, targetPwmA, dtS);
+  encoderControl.commandPullPwmB = slewEncoderPwm(
+      encoderControl.commandPullPwmB, targetPwmB, dtS);
+
+  const bool stallEffortA = absFloat(motorErrorA) >= kEncoderStallErrorTurns &&
+                            abs(encoderControl.commandPullPwmA) >= kEncoderStallMinimumPwm;
+  const bool stallEffortB = absFloat(motorErrorB) >= kEncoderStallErrorTurns &&
+                            abs(encoderControl.commandPullPwmB) >= kEncoderStallMinimumPwm;
+  if (encoderControl.countA != previousCountA || !stallEffortA) {
+    encoderControl.lastMotionMsA = nowMs;
+  }
+  if (encoderControl.countB != previousCountB || !stallEffortB) {
+    encoderControl.lastMotionMsB = nowMs;
+  }
+  const bool stalledA = stallEffortA &&
+                        nowMs - encoderControl.lastMotionMsA > kEncoderStallTimeoutMs;
+  const bool stalledB = stallEffortB &&
+                        nowMs - encoderControl.lastMotionMsB > kEncoderStallTimeoutMs;
+  if (stalledA || stalledB) {
+    stopOutputs(F("encoder stall or disconnected encoder"));
+    return false;
+  }
+
+  applyMotorOutputs(kMotorAPullOutputSign * encoderControl.commandPullPwmA,
+                    kMotorBPullOutputSign * encoderControl.commandPullPwmB);
+  return true;
 }
 
 float signedMagnitude(float directionValue, float magnitude) {
@@ -1513,14 +2500,17 @@ void updateCoupledForceController(float measuredForceA,
   }
 
   const bool directBangBang = forceControllerType == ForceControllerType::kBangBang;
+  const bool tensionPi = forceControllerType == ForceControllerType::kTensionPi;
   forceA.commandPullPwm = forceA.limitReleaseActive
                               ? -kMaxForceReleasePwm
                               : directBangBang ? targetPwmA
-                                               : slewPwm(forceA.commandPullPwm, targetPwmA);
+                              : tensionPi ? slewTensionPwm(forceA.commandPullPwm, targetPwmA)
+                                          : slewPwm(forceA.commandPullPwm, targetPwmA);
   forceB.commandPullPwm = forceB.limitReleaseActive
                               ? -kMaxForceReleasePwm
                               : directBangBang ? targetPwmB
-                                               : slewPwm(forceB.commandPullPwm, targetPwmB);
+                              : tensionPi ? slewTensionPwm(forceB.commandPullPwm, targetPwmB)
+                                          : slewPwm(forceB.commandPullPwm, targetPwmB);
   forceA.filteredForceRateGfPerSecond = forceRateA;
   forceB.filteredForceRateGfPerSecond = forceRateB;
   forceA.lastErrorForce = forceA.rampedTargetForce - measuredForceA;
@@ -1531,11 +2521,248 @@ void updateCoupledForceController(float measuredForceA,
   coupledForce.differentialCommandPwm = 0.5f * (forceA.commandPullPwm - forceB.commandPullPwm);
 }
 
+void updateStateSpaceForceController(float measuredForceAGf,
+                                     float measuredForceBGf,
+                                     float dtS,
+                                     uint32_t nowMs) {
+  if (!stateSpaceControl.initialized || dtS <= 0.0f) {
+    return;
+  }
+
+  const float desiredTargetAGf = desiredControlTargetForce(forceA);
+  const float desiredTargetBGf = desiredControlTargetForce(forceB);
+  if (!forceA.targetInitialized || !forceB.targetInitialized) {
+    forceA.rampedTargetForce = constrain(measuredForceAGf, kZeroForce, forceA.limitForce);
+    forceB.rampedTargetForce = constrain(measuredForceBGf, kZeroForce, forceB.limitForce);
+    forceA.targetInitialized = true;
+    forceB.targetInitialized = true;
+  } else {
+    const float maximumTargetStep = targetRampGfPerSecond * dtS;
+    forceA.rampedTargetForce += constrain(desiredTargetAGf - forceA.rampedTargetForce,
+                                          -maximumTargetStep,
+                                          maximumTargetStep);
+    forceB.rampedTargetForce += constrain(desiredTargetBGf - forceB.rampedTargetForce,
+                                          -maximumTargetStep,
+                                          maximumTargetStep);
+  }
+
+  readEncoderCoordinates();
+  const float turns[2] = {encoderControl.turnsA, encoderControl.turnsB};
+  for (uint8_t motor = 0; motor < 2; ++motor) {
+    const float rawOmegaRadPerSecond =
+        (turns[motor] - stateSpaceControl.previousTurns[motor]) * kTwoPi / dtS;
+    stateSpaceControl.omegaRadPerSecond[motor] +=
+        (rawOmegaRadPerSecond - stateSpaceControl.omegaRadPerSecond[motor]) *
+        stateSpaceConfig.encoderVelocityFilterAlpha;
+    stateSpaceControl.previousTurns[motor] = turns[motor];
+  }
+
+  const float forceNewton[2] = {
+      measuredForceAGf * kGramForceToNewton,
+      measuredForceBGf * kGramForceToNewton,
+  };
+  for (uint8_t motor = 0; motor < 2; ++motor) {
+    const float rawForceRate =
+        (forceNewton[motor] - stateSpaceControl.previousForceNewton[motor]) / dtS;
+    stateSpaceControl.filteredForceRateNewtonPerSecond[motor] +=
+        (rawForceRate - stateSpaceControl.filteredForceRateNewtonPerSecond[motor]) *
+        stateSpaceConfig.forceRateFilterAlpha;
+    stateSpaceControl.previousForceNewton[motor] = forceNewton[motor];
+  }
+
+  // Reduced-order observer: F1/F2 and omega1/omega2 are directly measured, so
+  // only body velocity is hidden. The force kinematics provide two estimates
+  // of v, while the body equation supplies the model prediction.
+  const float velocityFromA =
+      stateSpaceControl.filteredForceRateNewtonPerSecond[0] /
+          stateSpaceConfig.springStiffness[0] -
+      stateSpaceConfig.winchRadius * stateSpaceControl.omegaRadPerSecond[0];
+  const float velocityFromB =
+      stateSpaceConfig.winchRadius * stateSpaceControl.omegaRadPerSecond[1] -
+      stateSpaceControl.filteredForceRateNewtonPerSecond[1] /
+          stateSpaceConfig.springStiffness[1];
+  const float measuredBodyVelocity = 0.5f * (velocityFromA + velocityFromB);
+  const float bodyAcceleration =
+      (forceNewton[1] - forceNewton[0] -
+       stateSpaceConfig.bodyDamping * stateSpaceControl.estimatedBodyVelocity) /
+          stateSpaceConfig.bodyMass +
+      stateSpaceConfig.observerBandwidth *
+          (measuredBodyVelocity - stateSpaceControl.estimatedBodyVelocity);
+  stateSpaceControl.estimatedBodyVelocity += bodyAcceleration * dtS;
+  if (!isfinite(measuredBodyVelocity) || !isfinite(bodyAcceleration) ||
+      !isfinite(stateSpaceControl.estimatedBodyVelocity)) {
+    stopOutputs(F("state-space observer became non-finite"));
+    return;
+  }
+
+  const float targetNewton[2] = {
+      forceA.rampedTargetForce * kGramForceToNewton,
+      forceB.rampedTargetForce * kGramForceToNewton,
+  };
+  const float forceErrorNewton[2] = {
+      targetNewton[0] - forceNewton[0],
+      targetNewton[1] - forceNewton[1],
+  };
+  const float estimatedState[5] = {
+      forceNewton[0],
+      forceNewton[1],
+      stateSpaceControl.omegaRadPerSecond[0],
+      stateSpaceControl.omegaRadPerSecond[1],
+      stateSpaceControl.estimatedBodyVelocity,
+  };
+
+  for (uint8_t motor = 0; motor < 2; ++motor) {
+    if (stateSpaceControl.slack[motor]) {
+      stateSpaceControl.slack[motor] =
+          (motor == 0 ? measuredForceAGf : measuredForceBGf) <
+          stateSpaceConfig.recoverForceGf;
+    } else {
+      stateSpaceControl.slack[motor] =
+          (motor == 0 ? measuredForceAGf : measuredForceBGf) <=
+          stateSpaceConfig.slackForceGf;
+    }
+    if (stateSpaceControl.slack[motor]) {
+      stateSpaceControl.integralErrorNewtonSeconds[motor] = 0.0f;
+    }
+  }
+
+  float candidateIntegral[2] = {
+      stateSpaceControl.integralErrorNewtonSeconds[0],
+      stateSpaceControl.integralErrorNewtonSeconds[1],
+  };
+  for (uint8_t integralIndex = 0; integralIndex < 2; ++integralIndex) {
+    if (!stateSpaceControl.slack[integralIndex]) {
+      candidateIntegral[integralIndex] = constrain(
+          candidateIntegral[integralIndex] + forceErrorNewton[integralIndex] * dtS,
+          -stateSpaceConfig.integralLimitNewtonSeconds,
+          stateSpaceConfig.integralLimitNewtonSeconds);
+    }
+  }
+
+  float rawCommand[2] = {};
+  bool normalControllerSaturated = false;
+  for (uint8_t motor = 0; motor < 2; ++motor) {
+    stateSpaceControl.feedforwardCommand[motor] =
+        stateSpaceConfig.winchRadius * targetNewton[motor] /
+        stateSpaceConfig.motorTorquePerCommand[motor];
+    stateSpaceControl.feedbackCommand[motor] = 0.0f;
+    for (uint8_t stateIndex = 0; stateIndex < 5; ++stateIndex) {
+      stateSpaceControl.feedbackCommand[motor] -=
+          stateSpaceConfig.stateGain[motor][stateIndex] * estimatedState[stateIndex];
+    }
+    float candidateIntegralCommand = 0.0f;
+    for (uint8_t integralIndex = 0; integralIndex < 2; ++integralIndex) {
+      candidateIntegralCommand +=
+          stateSpaceConfig.integralGain[motor][integralIndex] *
+          candidateIntegral[integralIndex];
+    }
+    rawCommand[motor] = stateSpaceControl.feedforwardCommand[motor] +
+                        stateSpaceControl.feedbackCommand[motor] +
+                        candidateIntegralCommand;
+    if (!isfinite(stateSpaceControl.feedforwardCommand[motor]) ||
+        !isfinite(stateSpaceControl.feedbackCommand[motor]) ||
+        !isfinite(candidateIntegralCommand) || !isfinite(rawCommand[motor])) {
+      stopOutputs(F("state-space controller became non-finite"));
+      return;
+    }
+    if (!stateSpaceControl.slack[motor] && absFloat(rawCommand[motor]) > 1.0f) {
+      normalControllerSaturated = true;
+    }
+  }
+
+  if (!normalControllerSaturated) {
+    stateSpaceControl.integralErrorNewtonSeconds[0] = candidateIntegral[0];
+    stateSpaceControl.integralErrorNewtonSeconds[1] = candidateIntegral[1];
+  }
+
+  for (uint8_t motor = 0; motor < 2; ++motor) {
+    stateSpaceControl.integralCommand[motor] = 0.0f;
+    for (uint8_t integralIndex = 0; integralIndex < 2; ++integralIndex) {
+      stateSpaceControl.integralCommand[motor] +=
+          stateSpaceConfig.integralGain[motor][integralIndex] *
+          stateSpaceControl.integralErrorNewtonSeconds[integralIndex];
+    }
+    rawCommand[motor] = stateSpaceControl.feedforwardCommand[motor] +
+                        stateSpaceControl.feedbackCommand[motor] +
+                        stateSpaceControl.integralCommand[motor];
+    if (stateSpaceControl.slack[motor]) {
+      const float forceGf = motor == 0 ? measuredForceAGf : measuredForceBGf;
+      rawCommand[motor] = constrain(
+          stateSpaceConfig.retensionGainPerGf *
+              (stateSpaceConfig.recoverForceGf - forceGf),
+          0.0f,
+          1.0f);
+    }
+    if (!isfinite(rawCommand[motor])) {
+      stopOutputs(F("state-space command became non-finite"));
+      return;
+    }
+    stateSpaceControl.normalizedCommand[motor] = constrain(rawCommand[motor], -1.0f, 1.0f);
+  }
+
+  updateLimitRelease(forceA, measuredForceAGf);
+  updateLimitRelease(forceB, measuredForceBGf);
+  const bool limitRelease[2] = {forceA.limitReleaseActive, forceB.limitReleaseActive};
+  for (uint8_t motor = 0; motor < 2; ++motor) {
+    const int targetPwm = limitRelease[motor]
+                              ? -min(kMaxForceReleasePwm, stateSpaceConfig.maximumPwm)
+                              : static_cast<int>(roundf(
+                                    stateSpaceControl.normalizedCommand[motor] *
+                                    stateSpaceConfig.maximumPwm));
+    if (limitRelease[motor]) {
+      stateSpaceControl.slewedPullPwm[motor] = targetPwm;
+    } else {
+      stateSpaceControl.slewedPullPwm[motor] = moveTowards(
+          stateSpaceControl.slewedPullPwm[motor],
+          static_cast<float>(targetPwm),
+          stateSpaceConfig.pwmSlewPerSecond * dtS);
+    }
+    stateSpaceControl.commandPullPwm[motor] =
+        static_cast<int>(roundf(stateSpaceControl.slewedPullPwm[motor]));
+  }
+
+  forceA.commandPullPwm = stateSpaceControl.commandPullPwm[0];
+  forceB.commandPullPwm = stateSpaceControl.commandPullPwm[1];
+  forceA.integralPwm =
+      stateSpaceControl.integralCommand[0] * stateSpaceConfig.maximumPwm;
+  forceB.integralPwm =
+      stateSpaceControl.integralCommand[1] * stateSpaceConfig.maximumPwm;
+  forceA.dampingPwm =
+      stateSpaceControl.feedbackCommand[0] * stateSpaceConfig.maximumPwm;
+  forceB.dampingPwm =
+      stateSpaceControl.feedbackCommand[1] * stateSpaceConfig.maximumPwm;
+  forceA.lastErrorForce = forceA.rampedTargetForce - measuredForceAGf;
+  forceB.lastErrorForce = forceB.rampedTargetForce - measuredForceBGf;
+  forceA.filteredForceRateGfPerSecond =
+      stateSpaceControl.filteredForceRateNewtonPerSecond[0] / kGramForceToNewton;
+  forceB.filteredForceRateGfPerSecond =
+      stateSpaceControl.filteredForceRateNewtonPerSecond[1] / kGramForceToNewton;
+  forceA.lastDtS = dtS;
+  forceB.lastDtS = dtS;
+
+  coupledForce.commonForce = 0.5f * (measuredForceAGf + measuredForceBGf);
+  coupledForce.differentialForce = 0.5f * (measuredForceAGf - measuredForceBGf);
+  coupledForce.commonTargetForce =
+      0.5f * (forceA.rampedTargetForce + forceB.rampedTargetForce);
+  coupledForce.differentialTargetForce =
+      0.5f * (forceA.rampedTargetForce - forceB.rampedTargetForce);
+  coupledForce.commonErrorForce =
+      0.5f * (forceA.lastErrorForce + forceB.lastErrorForce);
+  coupledForce.differentialErrorForce =
+      0.5f * (forceA.lastErrorForce - forceB.lastErrorForce);
+  coupledForce.commonCommandPwm =
+      0.5f * (forceA.commandPullPwm + forceB.commandPullPwm);
+  coupledForce.differentialCommandPwm =
+      0.5f * (forceA.commandPullPwm - forceB.commandPullPwm);
+  stateSpaceControl.lastUpdateMs = nowMs;
+}
+
 void updateMotorOutputs(const LoadCellSample& sampleA,
                         const LoadCellSample& sampleB,
                         uint32_t nowMs) {
   if (!outputEnabled) {
     resetForceControllers();
+    resetStateSpaceController();
     stopMotorDrivers();
     return;
   }
@@ -1579,6 +2806,37 @@ void updateMotorOutputs(const LoadCellSample& sampleA,
     return;
   }
 
+  if (encoderControlMode()) {
+    // Load-cell force is never an encoder-loop feedback term. When valid
+    // samples are available, retain an independent hard safety cutoff for
+    // both inner-only and cascaded operation.
+    if (sampleA.valid && sampleB.valid &&
+        (pullForceA(sampleA) >= encoderForceLimitGf ||
+         pullForceB(sampleB) >= encoderForceLimitGf)) {
+      stopOutputs(F("encoder safety force cutoff"));
+      return;
+    }
+    if (encoderForceCascadeMode()) {
+      if (!sampleA.valid || !sampleB.valid) {
+        stopOutputs(F("cascaded encoder-force load cell invalid"));
+        return;
+      }
+      if (sampleA.fresh) {
+        forceA.lastFreshUpdateMs = nowMs;
+      }
+      if (sampleB.fresh) {
+        forceB.lastFreshUpdateMs = nowMs;
+      }
+      if (nowMs - forceA.lastFreshUpdateMs > kForceSampleTimeoutMs ||
+          nowMs - forceB.lastFreshUpdateMs > kForceSampleTimeoutMs) {
+        stopOutputs(F("cascaded encoder-force load cell sample timeout"));
+        return;
+      }
+    }
+    updateEncoderController(sampleA, sampleB, nowMs);
+    return;
+  }
+
   if (runMode == RunMode::kManualPwm) {
     resetForceControllers();
     applyMotorOutputs(selectionIncludesA() ? kMotorAPullOutputSign * commandPwm : kStoppedPwm,
@@ -1613,6 +2871,24 @@ void updateMotorOutputs(const LoadCellSample& sampleA,
     return;
   }
 
+  if (stateSpaceForceMode()) {
+    const bool haveNewStatePair =
+        sampleA.sampleCount != stateSpaceControl.consumedSampleCountA &&
+        sampleB.sampleCount != stateSpaceControl.consumedSampleCountB;
+    if (haveNewStatePair) {
+      const float dtS = min(
+          (nowMs - stateSpaceControl.lastUpdateMs) / kMillisPerSecond,
+          kMaxFreshSampleDtS);
+      stateSpaceControl.consumedSampleCountA = sampleA.sampleCount;
+      stateSpaceControl.consumedSampleCountB = sampleB.sampleCount;
+      updateStateSpaceForceController(
+          pullForceA(sampleA), pullForceB(sampleB), dtS, nowMs);
+    }
+    applyMotorOutputs(kMotorAPullOutputSign * forceA.commandPullPwm,
+                      kMotorBPullOutputSign * forceB.commandPullPwm);
+    return;
+  }
+
   // Only update the coupled controller after receiving one new sample from
   // each cell. This prevents an asynchronous A or B read from looking like a
   // real differential-force impulse.
@@ -1636,16 +2912,19 @@ void updateMotorOutputs(const LoadCellSample& sampleA,
 }
 
 bool forceAActive() {
-  return runMode == RunMode::kForceControl ||
+  return forceFeedbackMode() || encoderControlMode() ||
          (runMode == RunMode::kJogTest && jogActive && jogCommandPwmA != 0);
 }
 
 bool forceBActive() {
-  return runMode == RunMode::kForceControl ||
+  return forceFeedbackMode() || encoderControlMode() ||
          (runMode == RunMode::kJogTest && jogActive && jogCommandPwmB != 0);
 }
 
 void printDashboardTelemetry(const LoadCellSample& sampleA, const LoadCellSample& sampleB) {
+  if (!outputEnabled || !encoderControlMode()) {
+    readEncoderCoordinates();
+  }
   const float measuredForceA = pullForceA(sampleA);
   const float measuredForceB = pullForceB(sampleB);
 
@@ -1653,6 +2932,80 @@ void printDashboardTelemetry(const LoadCellSample& sampleA, const LoadCellSample
 
   Serial.print(F("\trun_mode:"));
   Serial.print(runModeTelemetryId());
+
+  Serial.print(F("\tencoder_count_A:"));
+  Serial.print(encoderControl.countA);
+  Serial.print(F("\tencoder_count_B:"));
+  Serial.print(encoderControl.countB);
+  Serial.print(F("\tencoder_invalid_A:"));
+  Serial.print(encoderA.invalidTransitions());
+  Serial.print(F("\tencoder_invalid_B:"));
+  Serial.print(encoderB.invalidTransitions());
+  Serial.print(F("\tencoder_turns_A:"));
+  Serial.print(encoderControl.turnsA, 6);
+  Serial.print(F("\tencoder_turns_B:"));
+  Serial.print(encoderControl.turnsB, 6);
+  Serial.print(F("\tencoder_common_turns:"));
+  Serial.print(encoderControl.commonTurns, 6);
+  Serial.print(F("\tencoder_common_target:"));
+  Serial.print(encoderControl.commonTarget, 6);
+  Serial.print(F("\tencoder_differential_turns:"));
+  Serial.print(encoderControl.differentialTurns, 6);
+  Serial.print(F("\tencoder_differential_target:"));
+  Serial.print(encoderControl.differentialTarget, 6);
+  Serial.print(F("\tencoder_requested_offset:"));
+  Serial.print(requestedDifferentialOffsetTurns, 6);
+  Serial.print(F("\tencoder_commanded_offset:"));
+  Serial.print(encoderControl.commandedDifferentialOffset, 6);
+  Serial.print(F("\tencoder_outer_offset:"));
+  Serial.print(encoderControl.outerDifferentialOffset, 6);
+  Serial.print(F("\tencoder_common_error:"));
+  Serial.print(encoderControl.commonError, 6);
+  Serial.print(F("\tencoder_differential_error:"));
+  Serial.print(encoderControl.differentialError, 6);
+  Serial.print(F("\tencoder_common_pwm:"));
+  Serial.print(encoderControl.commonControlPwm, 3);
+  Serial.print(F("\tencoder_differential_pwm:"));
+  Serial.print(encoderControl.differentialControlPwm, 3);
+  Serial.print(F("\tencoder_force_difference:"));
+  Serial.print(encoderControl.forceDifference, 3);
+  Serial.print(F("\tencoder_force_target:"));
+  Serial.print(requestedForceDifferenceGf, 3);
+  Serial.print(F("\tencoder_force_error:"));
+  Serial.print(encoderControl.forceError, 3);
+
+  Serial.print(F("\tstate_ready:"));
+  Serial.print(stateSpaceConfigurationValid() ? 1 : 0);
+  Serial.print(F("\tstate_omega_A:"));
+  Serial.print(stateSpaceControl.omegaRadPerSecond[0], 5);
+  Serial.print(F("\tstate_omega_B:"));
+  Serial.print(stateSpaceControl.omegaRadPerSecond[1], 5);
+  Serial.print(F("\tstate_v_hat:"));
+  Serial.print(stateSpaceControl.estimatedBodyVelocity, 6);
+  Serial.print(F("\tstate_z_A:"));
+  Serial.print(stateSpaceControl.integralErrorNewtonSeconds[0], 6);
+  Serial.print(F("\tstate_z_B:"));
+  Serial.print(stateSpaceControl.integralErrorNewtonSeconds[1], 6);
+  Serial.print(F("\tstate_uff_A:"));
+  Serial.print(stateSpaceControl.feedforwardCommand[0], 6);
+  Serial.print(F("\tstate_uff_B:"));
+  Serial.print(stateSpaceControl.feedforwardCommand[1], 6);
+  Serial.print(F("\tstate_ufb_A:"));
+  Serial.print(stateSpaceControl.feedbackCommand[0], 6);
+  Serial.print(F("\tstate_ufb_B:"));
+  Serial.print(stateSpaceControl.feedbackCommand[1], 6);
+  Serial.print(F("\tstate_ui_A:"));
+  Serial.print(stateSpaceControl.integralCommand[0], 6);
+  Serial.print(F("\tstate_ui_B:"));
+  Serial.print(stateSpaceControl.integralCommand[1], 6);
+  Serial.print(F("\tstate_u_A:"));
+  Serial.print(stateSpaceControl.normalizedCommand[0], 6);
+  Serial.print(F("\tstate_u_B:"));
+  Serial.print(stateSpaceControl.normalizedCommand[1], 6);
+  Serial.print(F("\tstate_slack_A:"));
+  Serial.print(stateSpaceControl.slack[0] ? 1 : 0);
+  Serial.print(F("\tstate_slack_B:"));
+  Serial.print(stateSpaceControl.slack[1] ? 1 : 0);
 
   Serial.print(F("\tcontroller_type:"));
   Serial.print(forceControllerTelemetryId());
@@ -1792,10 +3145,12 @@ void printDashboardTelemetry(const LoadCellSample& sampleA, const LoadCellSample
   Serial.print(outputPwmB);
 
   Serial.print(F("\tcontrol_pwm_A:"));
-  Serial.print(forceA.commandPullPwm);
+  Serial.print(encoderControlMode() ? encoderControl.commandPullPwmA
+                                    : forceA.commandPullPwm);
 
   Serial.print(F("\tcontrol_pwm_B:"));
-  Serial.print(forceB.commandPullPwm);
+  Serial.print(encoderControlMode() ? encoderControl.commandPullPwmB
+                                    : forceB.commandPullPwm);
 
   Serial.print(F("\tunfiltered_A:"));
   Serial.print(unfilteredForceA(sampleA), 3);
@@ -1861,6 +3216,8 @@ void setup() {
 
   motorA.begin();
   motorB.begin();
+  encoderA.begin();
+  encoderB.begin();
   loadCellA.begin();
   loadCellB.begin();
 
@@ -1884,10 +3241,15 @@ void loop() {
   pollSerialCommands();
 
   uint32_t now = millis();
-  reconnectMissingLoadCells(now);
+  const bool encoderOnlyRunning = outputEnabled && runMode == RunMode::kEncoderInner;
+  if (!encoderOnlyRunning) {
+    reconnectMissingLoadCells(now);
+  }
 
   if (now - lastControlMs >= kControlPeriodMs) {
     lastControlMs = now;
+    // Inner-only position control remains independent of these readings, but
+    // sampling keeps telemetry and the separate safety cutoff current.
     latestSampleA = loadCellA.readSample();
     latestSampleB = loadCellB.readSample();
     updateMotorOutputs(latestSampleA, latestSampleB, now);

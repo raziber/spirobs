@@ -16,6 +16,21 @@ constexpr uint8_t kMotorBPwmPin = 21;
 constexpr uint8_t kMotorBDirPin = 19;
 constexpr uint8_t kMotorBPwmChannel = 1;
 
+// Quadrature encoder inputs. GPIO34 and GPIO35 are input-only and do not have
+// internal pull-ups; the encoder must actively drive them or provide external
+// pull-ups. Encoder counts-per-turn means the decoded x4 count for one output-
+// shaft/winch turn on this mechanism.
+constexpr uint8_t kEncoderAChannelAPin = 34;
+constexpr uint8_t kEncoderAChannelBPin = 35;
+constexpr uint8_t kEncoderBChannelAPin = 27;
+constexpr uint8_t kEncoderBChannelBPin = 33;
+// Datasheet value, independently confirmed at about 385 counts/turn on both
+// installed motors.
+constexpr float kEncoderCountsPerTurnA = 383.6f;
+constexpr float kEncoderCountsPerTurnB = 383.6f;
+constexpr int8_t kEncoderAPullCountSign = -1;
+constexpr int8_t kEncoderBPullCountSign = 1;
+
 constexpr uint8_t kLoadCellASdaPin = 25;
 constexpr uint8_t kLoadCellASclPin = 26;
 constexpr uint8_t kLoadCellBSdaPin = 17;

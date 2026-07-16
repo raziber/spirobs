@@ -27,7 +27,7 @@ class NetworkConsole : public Print {
   void finishTelemetryLine();
 
   static constexpr size_t kCommandCapacity = 512;
-  static constexpr size_t kTelemetryCapacity = 1024;
+  static constexpr size_t kTelemetryCapacity = 4096;
   uint8_t commandBuffer_[kCommandCapacity] = {};
   size_t commandHead_ = 0;
   size_t commandTail_ = 0;
