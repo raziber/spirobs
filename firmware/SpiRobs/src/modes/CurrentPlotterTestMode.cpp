@@ -35,7 +35,9 @@ constexpr float kTwoPi = 6.28318530718f;
 constexpr int kDefaultTestPwm = 25;
 constexpr int kMaxTestPwm = 80;
 constexpr int kMaxControlPwm = static_cast<int>(kMaxDuty);
-constexpr int kMaxTunableForcePwm = 40;
+// Controller tuning may use the motor driver's complete 8-bit duty range.
+// Force limits, sample freshness, and the heartbeat remain separate stops.
+constexpr int kMaxTunableForcePwm = kMaxControlPwm;
 constexpr int kMaxForceReleasePwm = 20;
 constexpr int kMaxCommonControlPwm = 25;
 constexpr int kMaxDifferentialControlPwm = 25;
@@ -75,11 +77,9 @@ constexpr float kLoadCellBPullSenseSign = 1.0f;
 constexpr float kZeroForce = 0.0f;
 constexpr float kDefaultRequestedForce = kZeroForce;
 constexpr float kDefaultForceLimit = 250.0f;
-constexpr float kMaxAllowedForce = 1000.0f;
+constexpr float kMaxJogForceCutoffGf = 1000.0f;
 constexpr float kDefaultMinimumTautForce = 20.0f;
 constexpr float kDefaultTargetRampGfPerSecond = 25.0f;
-constexpr float kMinimumTargetRampGfPerSecond = 1.0f;
-constexpr float kMaximumTargetRampGfPerSecond = 500.0f;
 constexpr float kForceTargetStep = 1.0f;
 constexpr float kForceErrorDeadbandGf = 1.0f;
 constexpr float kForceLimitReleaseHysteresisGf = 5.0f;
@@ -157,6 +157,7 @@ enum class ForceControllerType {
   kIndependentPid,
   kBangBang,
   kTensionPi,
+  kSaturatedProportional,
 };
 
 enum class TensionState {
@@ -454,6 +455,8 @@ const char* jogAxisName() {
 
 const char* forceControllerName() {
   switch (forceControllerType) {
+    case ForceControllerType::kSaturatedProportional:
+      return "saturated";
     case ForceControllerType::kTensionPi:
       return "tension";
     case ForceControllerType::kIndependentPid:
@@ -474,6 +477,8 @@ int forceControllerTelemetryId() {
       return 2;
     case ForceControllerType::kTensionPi:
       return 3;
+    case ForceControllerType::kSaturatedProportional:
+      return 4;
     case ForceControllerType::kCoupledPid:
     default:
       return 0;
@@ -567,14 +572,34 @@ void resetJogTest() {
 }
 
 float desiredControlTargetForce(const ForceController& controller) {
-  const float safeTargetCeiling = max(kZeroForce,
-                                      controller.limitForce - kForceLimitReleaseHysteresisGf);
-  return min(max(controller.requestedForce, minimumTautForce), safeTargetCeiling);
+  return max(controller.requestedForce, minimumTautForce);
 }
 
 void resetForceControllers() {
   resetForceController(forceA);
   resetForceController(forceB);
+  resetCoupledForceController();
+  resetTensionControllers();
+}
+
+void resetForceControllerDynamicsForLiveTuning() {
+  // Keep requested/ramped targets, sample freshness, limit-release state, and
+  // the current slewed motor commands. Only clear dynamic terms whose previous
+  // gain/state would otherwise contaminate the newly applied tuning.
+  forceA.integralPwm = 0.0f;
+  forceB.integralPwm = 0.0f;
+  forceA.filteredForceRateGfPerSecond = 0.0f;
+  forceB.filteredForceRateGfPerSecond = 0.0f;
+  forceA.dampingPwm = 0.0f;
+  forceB.dampingPwm = 0.0f;
+  forceA.previousMeasuredForce = 0.0f;
+  forceB.previousMeasuredForce = 0.0f;
+  forceA.lastErrorForce = 0.0f;
+  forceB.lastErrorForce = 0.0f;
+  forceA.lastDtS = 0.0f;
+  forceB.lastDtS = 0.0f;
+  forceA.measurementInitialized = false;
+  forceB.measurementInitialized = false;
   resetCoupledForceController();
   resetTensionControllers();
 }
@@ -666,8 +691,7 @@ void printConfig() {
   Serial.print(kMaxTestPwm);
   Serial.print(F("\tdefault_pwm:"));
   Serial.print(kDefaultTestPwm);
-  Serial.print(F("\tmax_force_A:"));
-  Serial.print(kMaxAllowedForce, kConfigPrecision);
+  Serial.print(F("\tforce_target_cap_enabled:0"));
   Serial.print(F("\tforce_limits_enabled:1"));
   Serial.print(F("\tforce_unit_gf:1"));
   Serial.print(F("\tcalibration_saved_A:"));
@@ -905,6 +929,7 @@ void printHelp() {
   Serial.println(F("  limit A B      set enforced per-cord maximum targets in gf"));
   Serial.println(F("  jog AXIS DIR PWM MS MAX_A MAX_B  one safe common/differential pulse"));
   Serial.println(F("  control TYPE KP1 KI1 KD1 KP2 KI2 KD2 BAND MAX1 MAX2 PULL RELEASE"));
+  Serial.println(F("    TYPE saturated: A/B Kp; smooth outside BAND, capped at PULL/RELEASE"));
   Serial.println(F("    TYPE tension: A/B PI; PULL=A breakaway PWM, RELEASE=B breakaway PWM"));
   Serial.println(F("  encoder_config CPR_A CPR_B SIGN_A SIGN_B"));
   Serial.println(F("  encoder_inner KPC KDC KPD KDD BAND MAXPWM RATE MAXOFFSET"));
@@ -1107,11 +1132,6 @@ float clampForceLimit(float limitForce) {
   return absFloat(limitForce);
 }
 
-float clampForceTarget(float targetForce, float limitForce) {
-  const float enforcedLimit = min(absFloat(limitForce), kMaxAllowedForce);
-  return constrain(targetForce, kZeroForce, enforcedLimit);
-}
-
 void setCommandPwm(int pwm) {
   setRunMode(RunMode::kManualPwm);
   commandPwm = clampManualPwm(pwm);
@@ -1121,8 +1141,8 @@ void setCommandPwm(int pwm) {
 }
 
 void setForceTargets(float targetA, float targetB) {
-  forceA.requestedForce = clampForceTarget(targetA, forceA.limitForce);
-  forceB.requestedForce = clampForceTarget(targetB, forceB.limitForce);
+  forceA.requestedForce = targetA;
+  forceB.requestedForce = targetB;
 
   Serial.print(F("Requested force A = "));
   Serial.print(forceA.requestedForce, 3);
@@ -1131,16 +1151,14 @@ void setForceTargets(float targetA, float targetB) {
 }
 
 void setMinimumTautForce(float force) {
-  minimumTautForce = constrain(force, kZeroForce, kMaxAllowedForce);
+  minimumTautForce = max(force, kZeroForce);
 
   Serial.print(F("Minimum taut force = "));
   Serial.println(minimumTautForce, 3);
 }
 
 void setTargetRamp(float gfPerSecond) {
-  targetRampGfPerSecond = constrain(gfPerSecond,
-                                   kMinimumTargetRampGfPerSecond,
-                                   kMaximumTargetRampGfPerSecond);
+  targetRampGfPerSecond = max(gfPerSecond, 0.0f);
 
   Serial.print(F("Force target ramp = "));
   Serial.print(targetRampGfPerSecond, 3);
@@ -1150,8 +1168,6 @@ void setTargetRamp(float gfPerSecond) {
 void setForceLimits(float limitA, float limitB) {
   forceA.limitForce = clampForceLimit(limitA);
   forceB.limitForce = clampForceLimit(limitB);
-  forceA.requestedForce = clampForceTarget(forceA.requestedForce, forceA.limitForce);
-  forceB.requestedForce = clampForceTarget(forceB.requestedForce, forceB.limitForce);
   resetForceControllers();
 
   Serial.print(F("Force reference limit A = "));
@@ -1178,8 +1194,8 @@ void startJogTest(JogAxis axis,
     return;
   }
 
-  forceA.limitForce = constrain(absFloat(limitA), 1.0f, kMaxAllowedForce);
-  forceB.limitForce = constrain(absFloat(limitB), 1.0f, kMaxAllowedForce);
+  forceA.limitForce = constrain(absFloat(limitA), 1.0f, kMaxJogForceCutoffGf);
+  forceB.limitForce = constrain(absFloat(limitB), 1.0f, kMaxJogForceCutoffGf);
   const float measuredA = pullForceA(latestSampleA);
   const float measuredB = pullForceB(latestSampleB);
   if (measuredA >= forceA.limitForce || measuredB >= forceB.limitForce) {
@@ -1254,7 +1270,7 @@ bool parseFloatPair(const char* text, float& first, float& second) {
     second = first;
   }
 
-  return true;
+  return isfinite(first) && isfinite(second);
 }
 
 bool parseNonnegativeFiniteFloat(const char* text, float& value) {
@@ -1677,27 +1693,52 @@ void setControllerFromCommand(char* values) {
     nextType = ForceControllerType::kIndependentPid;
   } else if (strcmp(tokens[0], "bangbang") == 0 || strcmp(tokens[0], "bang") == 0) {
     nextType = ForceControllerType::kBangBang;
+  } else if (strcmp(tokens[0], "saturated") == 0 || strcmp(tokens[0], "satp") == 0 ||
+             strcmp(tokens[0], "proportional") == 0) {
+    nextType = ForceControllerType::kSaturatedProportional;
   } else if (strcmp(tokens[0], "tension") == 0 || strcmp(tokens[0], "tensionpi") == 0) {
     nextType = ForceControllerType::kTensionPi;
   } else {
-    Serial.println(F("Unknown controller. Use coupled, independent, bangbang, or tension."));
+    Serial.println(F("Unknown controller. Use coupled, independent, bangbang, saturated, or tension."));
     return;
   }
 
   ControllerTuning next;
-  next.kp1 = constrain(strtof(tokens[1], nullptr), 0.0f, 100.0f);
-  next.ki1 = constrain(strtof(tokens[2], nullptr), 0.0f, 100.0f);
-  next.kd1 = constrain(strtof(tokens[3], nullptr), 0.0f, 100.0f);
-  next.kp2 = constrain(strtof(tokens[4], nullptr), 0.0f, 100.0f);
-  next.ki2 = constrain(strtof(tokens[5], nullptr), 0.0f, 100.0f);
-  next.kd2 = constrain(strtof(tokens[6], nullptr), 0.0f, 100.0f);
-  next.deadbandGf = constrain(strtof(tokens[7], nullptr), 0.0f, 1000.0f);
-  next.maxPwm1 = constrain(atoi(tokens[8]), 1, kMaxTunableForcePwm);
-  next.maxPwm2 = constrain(atoi(tokens[9]), 1, kMaxTunableForcePwm);
-  next.bangPullPwm = constrain(atoi(tokens[10]), 1, kMaxTunableForcePwm);
-  next.bangReleasePwm = constrain(atoi(tokens[11]), 1, kMaxTunableForcePwm);
+  float tuningValues[7] = {};
+  for (uint8_t index = 0; index < 7; ++index) {
+    if (!parseNonnegativeFiniteFloat(tokens[index + 1], tuningValues[index])) {
+      Serial.println(F("Controller tuning rejected: gains and band must be finite and nonnegative."));
+      return;
+    }
+  }
 
-  if (outputEnabled) {
+  long pwmValues[4] = {};
+  for (uint8_t index = 0; index < 4; ++index) {
+    if (!parseNonnegativeInteger(tokens[index + 8], pwmValues[index]) ||
+        pwmValues[index] > kMaxTunableForcePwm) {
+      Serial.print(F("Controller tuning rejected: PWM must be within the hardware range 0.."));
+      Serial.println(kMaxTunableForcePwm);
+      return;
+    }
+  }
+
+  next.kp1 = tuningValues[0];
+  next.ki1 = tuningValues[1];
+  next.kd1 = tuningValues[2];
+  next.kp2 = tuningValues[3];
+  next.ki2 = tuningValues[4];
+  next.kd2 = tuningValues[5];
+  next.deadbandGf = tuningValues[6];
+  next.maxPwm1 = static_cast<int>(pwmValues[0]);
+  next.maxPwm2 = static_cast<int>(pwmValues[1]);
+  next.bangPullPwm = static_cast<int>(pwmValues[2]);
+  next.bangReleasePwm = static_cast<int>(pwmValues[3]);
+
+  const bool appliedLive = outputEnabled && runMode == RunMode::kForceControl &&
+                           nextType == forceControllerType;
+  if (appliedLive) {
+    resetForceControllerDynamicsForLiveTuning();
+  } else if (outputEnabled) {
     stopOutputs(F("controller settings changed"));
   } else {
     resetForceControllers();
@@ -1728,7 +1769,11 @@ void setControllerFromCommand(char* values) {
   Serial.print(F("\tpull:"));
   Serial.print(controllerTuning.bangPullPwm);
   Serial.print(F("\trelease:"));
-  Serial.println(controllerTuning.bangReleasePwm);
+  Serial.print(controllerTuning.bangReleasePwm);
+  Serial.print(F("\tlive:"));
+  Serial.print(appliedLive ? 1 : 0);
+  Serial.print(F("\tenabled:"));
+  Serial.println(outputEnabled ? 1 : 0);
 }
 
 void handleCommandLine(char* command) {
@@ -1852,23 +1897,21 @@ void handleCommandLine(char* command) {
   }
 
   if (strncmp(command, "taut", 4) == 0) {
-    char* end = nullptr;
-    float force = strtof(command + 4, &end);
-    if (end != command + 4) {
+    float force = 0.0f;
+    if (parseNonnegativeFiniteFloat(command + 4, force)) {
       setMinimumTautForce(force);
     } else {
-      Serial.println(F("Could not parse minimum taut force."));
+      Serial.println(F("Minimum taut force must be finite and nonnegative."));
     }
     return;
   }
 
   if (strncmp(command, "ramp", 4) == 0) {
-    char* end = nullptr;
-    float gfPerSecond = strtof(command + 4, &end);
-    if (end != command + 4) {
+    float gfPerSecond = 0.0f;
+    if (parseNonnegativeFiniteFloat(command + 4, gfPerSecond)) {
       setTargetRamp(gfPerSecond);
     } else {
-      Serial.println(F("Could not parse target ramp."));
+      Serial.println(F("Force target ramp must be finite and nonnegative."));
     }
     return;
   }
@@ -1973,6 +2016,24 @@ float moveTowards(float current, float target, float maximumStep) {
 
 float errorOutsideDeadband(float error, float deadband) {
   return absFloat(error) <= deadband ? 0.0f : error;
+}
+
+int saturatedProportionalCommand(float error,
+                                 float deadbandGf,
+                                 float kpPwmPerGf,
+                                 int pullLimitPwm,
+                                 int releaseLimitPwm) {
+  const float activeErrorMagnitude = max(0.0f, absFloat(error) - deadbandGf);
+  if (activeErrorMagnitude <= 0.0f) {
+    return 0;
+  }
+
+  const int outputLimitPwm = error > 0.0f ? pullLimitPwm : releaseLimitPwm;
+  const int outputMagnitudePwm = static_cast<int>(roundf(constrain(
+      kpPwmPerGf * activeErrorMagnitude,
+      0.0f,
+      static_cast<float>(outputLimitPwm))));
+  return error > 0.0f ? outputMagnitudePwm : -outputMagnitudePwm;
 }
 
 void updateEncoderOuterLoop(const LoadCellSample& sampleA,
@@ -2463,6 +2524,25 @@ void updateCoupledForceController(float measuredForceA,
     coupledForce.differentialIntegralPwm = 0.5f * (forceA.integralPwm - forceB.integralPwm);
     coupledForce.commonDampingPwm = 0.5f * (tensionA.frictionPwm + tensionB.frictionPwm);
     coupledForce.differentialDampingPwm = 0.5f * (tensionA.frictionPwm - tensionB.frictionPwm);
+  } else if (forceControllerType == ForceControllerType::kSaturatedProportional) {
+    forceA.integralPwm = 0.0f;
+    forceB.integralPwm = 0.0f;
+    forceA.dampingPwm = 0.0f;
+    forceB.dampingPwm = 0.0f;
+    coupledForce.commonIntegralPwm = 0.0f;
+    coupledForce.differentialIntegralPwm = 0.0f;
+    coupledForce.commonDampingPwm = 0.0f;
+    coupledForce.differentialDampingPwm = 0.0f;
+    targetPwmA = saturatedProportionalCommand(rawErrorA,
+                                               band,
+                                               controllerTuning.kp1,
+                                               controllerTuning.bangPullPwm,
+                                               controllerTuning.bangReleasePwm);
+    targetPwmB = saturatedProportionalCommand(rawErrorB,
+                                               band,
+                                               controllerTuning.kp2,
+                                               controllerTuning.bangPullPwm,
+                                               controllerTuning.bangReleasePwm);
   } else {
     forceA.integralPwm = 0.0f;
     forceB.integralPwm = 0.0f;
