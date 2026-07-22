@@ -30,6 +30,7 @@ Use the OTA environment matching the currently desired firmware mode:
 
 ```powershell
 & $env:USERPROFILE\.platformio\penv\Scripts\platformio.exe run -e load_cell_plotter_ota -t upload
+& $env:USERPROFILE\.platformio\penv\Scripts\platformio.exe run -e encoder_plotter_ota -t upload
 & $env:USERPROFILE\.platformio\penv\Scripts\platformio.exe run -e current_plotter_test_ota -t upload
 & $env:USERPROFILE\.platformio\penv\Scripts\platformio.exe run -e constant_force_ota -t upload
 ```
