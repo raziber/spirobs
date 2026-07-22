@@ -1,0 +1,4 @@
+interface:
+  display_name: "Control SpiRobs"
+  short_description: "Safely run and analyze SpiRobs experiments"
+  default_prompt: "Use $control-spirobs to run a bounded force-control experiment and analyze its telemetry."

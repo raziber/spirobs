@@ -1,0 +1,111 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>SpiRobs Safety Operator</title>
+  <style>
+    :root { color-scheme: dark; font-family: system-ui, sans-serif; }
+    body { margin: 0; background: #090d16; color: #e5e7eb; }
+    main { width: min(780px, calc(100% - 32px)); margin: 24px auto; }
+    h1 { margin-bottom: 4px; }
+    .warning { color: #fbbf24; font-weight: 700; }
+    .panel { background: #141b2d; border: 1px solid #334155; border-radius: 14px; padding: 18px; margin: 16px 0; }
+    .stop { width: 100%; min-height: 180px; border: 5px solid #fecaca; border-radius: 18px; background: #b91c1c; color: white; font-size: clamp(40px, 10vw, 84px); font-weight: 900; cursor: pointer; }
+    .stop:active { background: #7f1d1d; }
+    button.enable { padding: 14px 22px; font-size: 18px; border: 0; border-radius: 9px; background: #15803d; color: white; cursor: pointer; }
+    button.disable { padding: 14px 22px; font-size: 18px; border: 0; border-radius: 9px; background: #475569; color: white; cursor: pointer; }
+    label { display: block; margin: 12px 0; }
+    input { transform: scale(1.4); margin-right: 10px; }
+    pre { white-space: pre-wrap; overflow-wrap: anywhere; background: #080b12; padding: 14px; border-radius: 8px; }
+    .ready { color: #4ade80; } .latched { color: #fb7185; }
+  </style>
+</head>
+<body>
+<main>
+  <h1>SpiRobs Safety Operator</h1>
+  <p class="warning">Keep a physical power-cut E-stop within reach. This page cannot stop hardware if Wi-Fi, the PC, or firmware fails.</p>
+  <button class="stop" id="stop">STOP (Space)</button>
+  <section class="panel">
+    <h2 id="state">Loading…</h2>
+    <p id="detail"></p>
+    <label><input type="checkbox" id="clear"> I confirm the mechanism and surrounding area are clear, calibrated limits are correct, and a physical stop is reachable.</label>
+    <button class="enable" id="enable">Enable autonomous session</button>
+    <button class="disable" id="disable">Disable and latch stop</button>
+  </section>
+  <section class="panel">
+    <h2>Live status</h2>
+    <pre id="status">Loading…</pre>
+  </section>
+</main>
+<script>
+  const state = document.querySelector("#state");
+  const detail = document.querySelector("#detail");
+  const status = document.querySelector("#status");
+  let stopPending = false;
+  async function request(path, options = {}) {
+    const response = await fetch(path, { ...options, headers: { "Content-Type": "application/json" } });
+    const data = await response.json();
+    if (!response.ok) throw new Error(data.error || `HTTP ${response.status}`);
+    return data;
+  }
+  async function refresh() {
+    try {
+      const data = await request("/v1/status");
+      const ready = data.operator_enabled && !data.estop_latched;
+      state.textContent = ready ? "AUTONOMOUS SESSION ENABLED" : "STOP LATCHED";
+      state.className = ready ? "ready" : "latched";
+      detail.textContent = data.estop_reason || "Safety supervisor is ready to accept bounded runs.";
+      status.textContent = JSON.stringify({
+        robot_connected: data.robot_connected,
+        telemetry_age_s: data.telemetry_age_s,
+        firmware_mode_id: data.firmware_mode_id,
+        enabled: data.latest?.enabled,
+        pull_A: data.latest?.pull_A,
+        pull_B: data.latest?.pull_B,
+        active_run_id: data.active_run_id,
+        limits_confirmed_by_human: data.limits_confirmed_by_human,
+        limits: {
+          max_force_gf_A: data.safety_limits.max_force_gf_A,
+          max_force_gf_B: data.safety_limits.max_force_gf_B,
+          max_abs_pwm: data.safety_limits.max_abs_pwm,
+          max_run_s: data.safety_limits.max_run_s,
+        },
+      }, null, 2);
+    } catch (error) { detail.textContent = error.message; }
+  }
+  async function emergencyStop(source) {
+    if (stopPending) return;
+    stopPending = true;
+    detail.textContent = `Emergency stop requested by ${source}…`;
+    try {
+      await request("/operator/emergency-stop", { method: "POST" });
+    } catch (error) {
+      detail.textContent = `Emergency stop request failed: ${error.message}. Use the physical power-cut E-stop.`;
+    } finally {
+      stopPending = false;
+      await refresh();
+    }
+  }
+  document.querySelector("#stop").onclick = () => emergencyStop("button");
+  document.addEventListener("keydown", (event) => {
+    if (event.code !== "Space" || event.repeat) return;
+    event.preventDefault();
+    event.stopPropagation();
+    emergencyStop("spacebar");
+  }, true);
+  document.querySelector("#disable").onclick = async () => {
+    try { await request("/operator/disable", { method: "POST" }); } finally { refresh(); }
+  };
+  document.querySelector("#enable").onclick = async () => {
+    if (!document.querySelector("#clear").checked) { detail.textContent = "Tick the operator confirmation first."; return; }
+    try {
+      await request("/operator/enable", { method: "POST", body: JSON.stringify({ acknowledgement: "I CONFIRM THE AREA IS CLEAR" }) });
+    } catch (error) { detail.textContent = error.message; }
+    refresh();
+  };
+  refresh();
+  setInterval(refresh, 500);
+</script>
+</body>
+</html>
