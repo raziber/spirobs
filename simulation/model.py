@@ -53,6 +53,7 @@ class RobotParams:
     routing_left: jnp.ndarray   # (M, 3) cable-L routing points (link_idx, s, e)
     routing_right: jnp.ndarray  # (M, 3) cable-R routing points (link_idx, s, e)
     cable_link_mu: float      # capstan friction coefficient at cable/linkage guides
+    cable_friction_velocity_scale: float = 1e-3  # m/s, smooth direction reversal
 
 
 @dataclass(frozen=True)
@@ -72,6 +73,25 @@ class LinkContactParams:
     stiffness: float
     damping: float
     link_mu: float
+
+
+@dataclass(frozen=True)
+class SelfContactParams:
+    local_vertices: np.ndarray  # (n, P, 2), convex per-link polygons
+    stiffness: float
+    damping: float
+    friction_mu: float
+    speed_smoothing: float
+    axis_smoothing: float
+    support_smoothing: float
+    min_link_separation: int = 2  # skip directly connected neighbors
+
+
+def _self_contact_pairs(n: int, min_link_separation: int) -> np.ndarray:
+    return np.asarray(
+        [(i, j) for i in range(n) for j in range(i + min_link_separation, n)],
+        dtype=np.int32,
+    ).reshape(-1, 2)
 
 
 # ---------- forward kinematics ----------
@@ -135,12 +155,34 @@ def cable_length(theta: jnp.ndarray, routing: jnp.ndarray, params: RobotParams):
     return jnp.sum(jnp.linalg.norm(jnp.diff(pts, axis=0), axis=1))
 
 
-def cable_segment_tensions(theta: jnp.ndarray, T: float, routing: jnp.ndarray, params: RobotParams):
-    """Return the tension carried by each cable segment after guide friction.
+def cable_length_rate(
+    theta: jnp.ndarray,
+    thetadot: jnp.ndarray,
+    routing: jnp.ndarray,
+    params: RobotParams,
+):
+    """Cable path-length rate; positive is pay-out from base toward the tip."""
+    return jax.jvp(
+        lambda th: cable_length(th, routing, params),
+        (theta,),
+        (thetadot,),
+    )[1]
+
+
+def cable_segment_tensions(
+    theta: jnp.ndarray,
+    thetadot: jnp.ndarray,
+    T: float,
+    routing: jnp.ndarray,
+    params: RobotParams,
+):
+    """Return segment tensions for the direction-aware kinetic capstan model.
 
     `T` is the commanded motor-side tension at segment 0. At each interior
-    routing point attached to a link, the downstream segment tension is reduced
-    by the capstan factor `exp(-mu * wrap_angle)`.
+    guide, tension is multiplied by `exp(gamma * mu * wrap_angle)`, where
+    `gamma = tanh(L_dot / velocity_scale)`. Thus pay-out toward the tip raises
+    downstream tension, reel-in toward the base lowers it, and the transition
+    is smooth near zero speed for numerical stability.
     """
     pts = cable_polyline(theta, routing, params)
     seg = jnp.diff(pts, axis=0)
@@ -149,16 +191,26 @@ def cable_segment_tensions(theta: jnp.ndarray, T: float, routing: jnp.ndarray, p
     dot = jnp.sum(unit[:-1] * unit[1:], axis=1)
     wrap_angles = jnp.arccos(jnp.clip(dot, -1.0, 1.0))
     guide_mask = routing[1:-1, 0] >= 0.0
-    losses = jnp.where(
+    gamma = jnp.tanh(
+        cable_length_rate(theta, thetadot, routing, params)
+        / params.cable_friction_velocity_scale
+    )
+    factors_at_guides = jnp.where(
         guide_mask,
-        jnp.exp(-params.cable_link_mu * wrap_angles),
+        jnp.exp(gamma * params.cable_link_mu * wrap_angles),
         1.0,
     )
-    factors = jnp.concatenate([jnp.ones(1), jnp.cumprod(losses)])
+    factors = jnp.concatenate([jnp.ones(1), jnp.cumprod(factors_at_guides)])
     return T * factors
 
 
-def cable_torque_jax(theta: jnp.ndarray, T: float, routing: jnp.ndarray, params: RobotParams):
+def cable_torque_jax(
+    theta: jnp.ndarray,
+    thetadot: jnp.ndarray,
+    T: float,
+    routing: jnp.ndarray,
+    params: RobotParams,
+):
     """Generalized cable torque with per-segment capstan tension losses."""
     n = params.n
     link_idx = routing[:, 0].astype(jnp.int32)
@@ -169,7 +221,7 @@ def cable_torque_jax(theta: jnp.ndarray, T: float, routing: jnp.ndarray, params:
     seg = jnp.diff(pts, axis=0)
     seg_len = jnp.linalg.norm(seg, axis=1) + 1e-12
     unit = seg / seg_len[:, None]
-    tensions = jax.lax.stop_gradient(cable_segment_tensions(theta, T, routing, params))
+    tensions = cable_segment_tensions(theta, thetadot, T, routing, params)
 
     ox, oy, _ = link_frames(theta, params)
     joint_indices = jnp.arange(n)
@@ -219,12 +271,18 @@ def make_rhs(
     params: RobotParams,
     tension_left: Callable[[float], float],
     tension_right: Callable[[float], float],
+    self_contact: SelfContactParams | None = None,
 ):
     """Return (rhs_fn(t, y) -> dy/dt, jac_fn(t, y) -> d(rhs)/dy), both numpy-out.
 
     State y = concat(theta, thetadot), length 2n.
     """
     n = params.n
+    self_pairs = _self_contact_pairs(
+        n, self_contact.min_link_separation if self_contact is not None else n + 1
+    )
+    has_self_contact = self_contact is not None and len(self_pairs) > 0
+    self_vertices = jnp.asarray(self_contact.local_vertices) if self_contact is not None else None
 
     def joint_limit_torque(theta):
         over = jnp.maximum(theta - params.theta_max, 0.0)
@@ -243,10 +301,20 @@ def make_rhs(
             -params.k_spring * (theta - params.theta_rest)        # spring
             - params.damping_alpha * params.k_spring * thetadot   # Rayleigh damping
             + joint_limit_torque(theta)                           # hard stops
-            + cable_torque_jax(theta, T_L, params.routing_left, params)
-            + cable_torque_jax(theta, T_R, params.routing_right, params)
+            + cable_torque_jax(theta, thetadot, T_L, params.routing_left, params)
+            + cable_torque_jax(theta, thetadot, T_R, params.routing_right, params)
             - h                                                   # Coriolis/centrifugal bias
         )
+        if has_self_contact:
+            ox, oy, phi = link_frames(theta, params)
+            tau_self, _ = _self_contact_forces_jax(
+                theta, thetadot, ox, oy, jnp.cos(phi), jnp.sin(phi),
+                self_vertices, jnp.asarray(self_pairs), self_contact.stiffness,
+                self_contact.damping, self_contact.friction_mu,
+                self_contact.speed_smoothing, self_contact.axis_smoothing,
+                self_contact.support_smoothing,
+            )
+            tau = tau + tau_self
         thetaddot = jnp.linalg.solve(M, tau)
         return jnp.concatenate([thetadot, thetaddot])
 
@@ -268,6 +336,7 @@ def make_rhs_jax(
     tension_right: Callable[[float], float],
     limit_smoothing: float = 1e-2,
     include_coriolis: bool = True,
+    self_contact: SelfContactParams | None = None,
 ):
     """Pure-JAX rhs(t, y, args) for diffrax. No numpy round-tripping.
 
@@ -282,6 +351,11 @@ def make_rhs_jax(
     slow-moving tendon chain, the Coriolis contribution is negligible.
     """
     n = params.n
+    self_pairs = _self_contact_pairs(
+        n, self_contact.min_link_separation if self_contact is not None else n + 1
+    )
+    has_self_contact = self_contact is not None and len(self_pairs) > 0
+    self_vertices = jnp.asarray(self_contact.local_vertices) if self_contact is not None else None
 
     delta = limit_smoothing
 
@@ -303,11 +377,22 @@ def make_rhs_jax(
             -params.k_spring * (theta - params.theta_rest)
             - params.damping_alpha * params.k_spring * thetadot
             + tau_limit
-            + cable_torque_jax(theta, T_L, params.routing_left, params)
-            + cable_torque_jax(theta, T_R, params.routing_right, params)
+            + cable_torque_jax(theta, thetadot, T_L, params.routing_left, params)
+            + cable_torque_jax(theta, thetadot, T_R, params.routing_right, params)
         )
         if include_coriolis:
             tau = tau - coriolis_bias(theta, thetadot, params)
+
+        if has_self_contact:
+            ox, oy, phi = link_frames(theta, params)
+            tau_self, _ = _self_contact_forces_jax(
+                theta, thetadot, ox, oy, jnp.cos(phi), jnp.sin(phi),
+                self_vertices, jnp.asarray(self_pairs), self_contact.stiffness,
+                self_contact.damping, self_contact.friction_mu,
+                self_contact.speed_smoothing, self_contact.axis_smoothing,
+                self_contact.support_smoothing,
+            )
+            tau = tau + tau_self
 
         thetaddot = jnp.linalg.solve(M, tau)
         return jnp.concatenate([thetadot, thetaddot])
@@ -431,6 +516,102 @@ def _link_contact_forces_jax(
     return jnp.sum(taus, axis=0), jnp.sum(forces, axis=0)
 
 
+def _convex_polygon_contact_jax(
+    poly_a: jnp.ndarray,
+    poly_b: jnp.ndarray,
+    axis_smoothing: float = 1e-6,
+    support_smoothing: float = 1e-6,
+):
+    """SAT contact for two convex polygons: active, depth, A-to-B normal, point."""
+    edges = jnp.concatenate([
+        jnp.roll(poly_a, -1, axis=0) - poly_a,
+        jnp.roll(poly_b, -1, axis=0) - poly_b,
+    ])
+    axes = jnp.stack([-edges[:, 1], edges[:, 0]], axis=1)
+    axes = axes / jnp.maximum(jnp.linalg.norm(axes, axis=1, keepdims=True), 1e-12)
+    proj_a = poly_a @ axes.T
+    proj_b = poly_b @ axes.T
+    min_a, max_a = jnp.min(proj_a, axis=0), jnp.max(proj_a, axis=0)
+    min_b, max_b = jnp.min(proj_b, axis=0), jnp.max(proj_b, axis=0)
+    move_positive = max_a - min_b
+    move_negative = max_b - min_a
+    overlaps = jnp.minimum(move_positive, move_negative)
+    directions = jnp.where(move_positive <= move_negative, 1.0, -1.0)
+    axis_idx = jnp.argmin(overlaps)
+    depth = overlaps[axis_idx]
+    candidate_normals = directions[:, None] * axes
+    axis_weights = jnp.exp(-(overlaps - depth) / axis_smoothing)
+    normal = jnp.sum(axis_weights[:, None] * candidate_normals, axis=0)
+    normal = normal / jnp.maximum(jnp.linalg.norm(normal), 1e-12)
+    support_a = poly_a @ normal
+    support_b = poly_b @ normal
+    weights_a = jax.nn.softmax((support_a - jnp.max(support_a)) / support_smoothing)
+    weights_b = jax.nn.softmax((jnp.min(support_b) - support_b) / support_smoothing)
+    point_a = jnp.sum(poly_a * weights_a[:, None], axis=0)
+    point_b = jnp.sum(poly_b * weights_b[:, None], axis=0)
+    return depth > 0.0, jnp.maximum(depth, 0.0), normal, 0.5 * (point_a + point_b)
+
+
+def _self_contact_forces_jax(
+    theta: jnp.ndarray,
+    thetadot: jnp.ndarray,
+    ox: jnp.ndarray,
+    oy: jnp.ndarray,
+    cphi: jnp.ndarray,
+    sphi: jnp.ndarray,
+    local_vertices: jnp.ndarray,
+    pairs: jnp.ndarray,
+    stiffness: float,
+    damping: float,
+    friction_mu: float,
+    speed_smoothing: float,
+    axis_smoothing: float,
+    support_smoothing: float,
+):
+    """Generalized forces from non-neighboring convex link-polygon contacts."""
+    n = theta.shape[0]
+    s = local_vertices[:, :, 0]
+    e = local_vertices[:, :, 1]
+    polygons = jnp.stack([
+        ox[:, None] + s * cphi[:, None] - e * sphi[:, None],
+        oy[:, None] + s * sphi[:, None] + e * cphi[:, None],
+    ], axis=2)
+    joint_indices = jnp.arange(n)
+
+    def per_pair(pair):
+        link_a, link_b = pair[0], pair[1]
+        active, depth, normal, point = _convex_polygon_contact_jax(
+            polygons[link_a], polygons[link_b], axis_smoothing, support_smoothing,
+        )
+        upstream_a = joint_indices <= link_a
+        upstream_b = joint_indices <= link_b
+        Jax = jnp.where(upstream_a, -(point[1] - oy), 0.0)
+        Jay = jnp.where(upstream_a, point[0] - ox, 0.0)
+        Jbx = jnp.where(upstream_b, -(point[1] - oy), 0.0)
+        Jby = jnp.where(upstream_b, point[0] - ox, 0.0)
+        vel_a = jnp.array([Jax @ thetadot, Jay @ thetadot])
+        vel_b = jnp.array([Jbx @ thetadot, Jby @ thetadot])
+        rel_vel = vel_b - vel_a
+        vn = rel_vel @ normal
+        normal_force = jnp.maximum(stiffness * depth - damping * jnp.minimum(vn, 0.0), 0.0)
+        normal_force = jnp.where(active, normal_force, 0.0)
+        tangent_vel = rel_vel - vn * normal
+        tangent_speed = jnp.linalg.norm(tangent_vel)
+        force_b = normal_force * normal
+        force_b = force_b - (
+            friction_mu * normal_force * tangent_vel
+            / jnp.sqrt(tangent_speed * tangent_speed + speed_smoothing * speed_smoothing)
+        )
+        tau = (
+            Jbx * force_b[0] + Jby * force_b[1]
+            - Jax * force_b[0] - Jay * force_b[1]
+        )
+        return tau, jnp.where(active, depth, 0.0)
+
+    taus, depths = jax.vmap(per_pair)(pairs)
+    return jnp.sum(taus, axis=0), jnp.max(depths)
+
+
 def _table_friction_force_jax(
     velocity: jnp.ndarray,
     mass: float,
@@ -449,6 +630,7 @@ def make_rhs_jax_contact(
     tension_right: Callable[[float], float],
     object_params: CylinderObjectParams | None,
     link_contact: LinkContactParams | None,
+    self_contact: SelfContactParams | None = None,
     limit_smoothing: float = 1e-2,
     include_coriolis: bool = True,
 ):
@@ -461,6 +643,11 @@ def make_rhs_jax_contact(
     delta = limit_smoothing
     has_object = object_params is not None
     has_link_contact = link_contact is not None
+    self_pairs = _self_contact_pairs(
+        n, self_contact.min_link_separation if self_contact is not None else n + 1
+    )
+    has_self_contact = self_contact is not None and len(self_pairs) > 0
+    self_vertices = jnp.asarray(self_contact.local_vertices) if self_contact is not None else None
     local_vertices = (
         jnp.asarray(link_contact.local_vertices)
         if link_contact is not None
@@ -510,11 +697,21 @@ def make_rhs_jax_contact(
             -params.k_spring * (theta - params.theta_rest)
             - params.damping_alpha * params.k_spring * thetadot
             + tau_limit
-            + cable_torque_jax(theta, T_L, params.routing_left, params)
-            + cable_torque_jax(theta, T_R, params.routing_right, params)
+            + cable_torque_jax(theta, thetadot, T_L, params.routing_left, params)
+            + cable_torque_jax(theta, thetadot, T_R, params.routing_right, params)
         )
         if include_coriolis:
             tau = tau - coriolis_bias(theta, thetadot, params)
+
+        if has_self_contact:
+            tau_self, _ = _self_contact_forces_jax(
+                theta, thetadot, ox, oy, cphi, sphi,
+                self_vertices, jnp.asarray(self_pairs), self_contact.stiffness,
+                self_contact.damping, self_contact.friction_mu,
+                self_contact.speed_smoothing, self_contact.axis_smoothing,
+                self_contact.support_smoothing,
+            )
+            tau = tau + tau_self
 
         object_derivative = jnp.empty((0,), dtype=y.dtype)
         if has_object:
@@ -558,13 +755,24 @@ def make_rhs_jax_contact(
 
 # ---------- pure-numpy rhs (no JAX, no JIT) ----------
 
-def _cable_torque_np(theta, T, routing, ox, oy, cphi, sphi, cable_link_mu: float = 0.0):
+def _cable_torque_np(
+    theta,
+    thetadot,
+    T,
+    routing,
+    ox,
+    oy,
+    cphi,
+    sphi,
+    cable_link_mu: float = 0.0,
+    friction_velocity_scale: float = 1e-3,
+):
     """Analytic cable torque in pure numpy.
 
     Each routing point's world position has Jacobian wrt theta_i equal to a
     90-deg rotation of (point - joint_i_pivot) if i is upstream of the
-    routing point's link, else zero. Each cable segment uses its local tension;
-    downstream segment tensions are reduced by a capstan factor at guide bends.
+    routing point's link, else zero. Each cable segment uses its local tension,
+    propagated with a direction-aware capstan factor at guide bends.
     """
     n = len(theta)
     link_idx = routing[:, 0].astype(np.int64)
@@ -587,21 +795,24 @@ def _cable_torque_np(theta, T, routing, ox, oy, cphi, sphi, cable_link_mu: float
     seg_len = np.sqrt(vx * vx + vy * vy) + 1e-12
     ux = vx / seg_len
     uy = vy / seg_len
-    tensions = np.full_like(ux, float(T))
-    if cable_link_mu > 0.0:
-        running_tension = float(T)
-        for seg in range(1, len(tensions)):
-            if routing[seg, 0] >= 0.0:
-                dot = float(np.clip(ux[seg - 1] * ux[seg] + uy[seg - 1] * uy[seg], -1.0, 1.0))
-                running_tension *= float(np.exp(-cable_link_mu * np.arccos(dot)))
-            tensions[seg] = running_tension
-
     joint_indices = np.arange(n)
     mask = (link_idx[:, None] >= joint_indices[None, :]) & (link_idx[:, None] >= 0)
     Jpx = np.where(mask, -(py[:, None] - oy[None, :]), 0.0)
     Jpy = np.where(mask, (px[:, None] - ox[None, :]), 0.0)
     Jvx = np.diff(Jpx, axis=0)
     Jvy = np.diff(Jpy, axis=0)
+
+    length_gradient = (ux @ Jvx) + (uy @ Jvy)
+    length_rate = float(length_gradient @ thetadot)
+    gamma = float(np.tanh(length_rate / friction_velocity_scale))
+    tensions = np.full_like(ux, float(T))
+    if cable_link_mu > 0.0:
+        running_tension = float(T)
+        for seg in range(1, len(tensions)):
+            if routing[seg, 0] >= 0.0:
+                dot = float(np.clip(ux[seg - 1] * ux[seg] + uy[seg - 1] * uy[seg], -1.0, 1.0))
+                running_tension *= float(np.exp(gamma * cable_link_mu * np.arccos(dot)))
+            tensions[seg] = running_tension
 
     dL_dtheta = (tensions * ux) @ Jvx + (tensions * uy) @ Jvy
     return -dL_dtheta
@@ -639,6 +850,158 @@ def _closest_segment_contact(point: np.ndarray, polygon: np.ndarray):
     edge_idx = int(np.argmin(dist2))
     dist = float(np.sqrt(dist2[edge_idx]))
     return closest[edge_idx], dist, edge_idx, float(t[edge_idx])
+
+
+def _convex_polygon_contact_np(
+    poly_a: np.ndarray,
+    poly_b: np.ndarray,
+    axis_smoothing: float = 1e-6,
+    support_smoothing: float = 1e-6,
+):
+    """SAT contact for convex polygons; normal points from A toward B."""
+    if (
+        np.max(poly_a[:, 0]) <= np.min(poly_b[:, 0])
+        or np.max(poly_b[:, 0]) <= np.min(poly_a[:, 0])
+        or np.max(poly_a[:, 1]) <= np.min(poly_b[:, 1])
+        or np.max(poly_b[:, 1]) <= np.min(poly_a[:, 1])
+    ):
+        return False, 0.0, np.zeros(2), np.zeros(2)
+    edges = np.concatenate([
+        np.roll(poly_a, -1, axis=0) - poly_a,
+        np.roll(poly_b, -1, axis=0) - poly_b,
+    ])
+    axes = np.column_stack([-edges[:, 1], edges[:, 0]])
+    norms = np.linalg.norm(axes, axis=1)
+    valid = norms > 1e-12
+    axes = axes[valid] / norms[valid, None]
+    if len(axes) == 0:
+        return False, 0.0, np.zeros(2), np.zeros(2)
+    proj_a = poly_a @ axes.T
+    proj_b = poly_b @ axes.T
+    min_a, max_a = np.min(proj_a, axis=0), np.max(proj_a, axis=0)
+    min_b, max_b = np.min(proj_b, axis=0), np.max(proj_b, axis=0)
+    move_positive = max_a - min_b
+    move_negative = max_b - min_a
+    overlaps = np.minimum(move_positive, move_negative)
+    directions = np.where(move_positive <= move_negative, 1.0, -1.0)
+    axis_idx = int(np.argmin(overlaps))
+    depth = float(overlaps[axis_idx])
+    if depth <= 0.0:
+        return False, 0.0, np.zeros(2), np.zeros(2)
+    candidate_normals = directions[:, None] * axes
+    axis_weights = np.exp(-(overlaps - depth) / axis_smoothing)
+    normal = np.sum(axis_weights[:, None] * candidate_normals, axis=0)
+    normal /= max(float(np.linalg.norm(normal)), 1e-12)
+    support_a = poly_a @ normal
+    support_b = poly_b @ normal
+    weights_a = np.exp((support_a - np.max(support_a)) / support_smoothing)
+    weights_b = np.exp((np.min(support_b) - support_b) / support_smoothing)
+    point_a = np.sum(poly_a * weights_a[:, None], axis=0) / np.sum(weights_a)
+    point_b = np.sum(poly_b * weights_b[:, None], axis=0) / np.sum(weights_b)
+    return True, depth, normal, 0.5 * (point_a + point_b)
+
+
+def _link_polygons_np(ox, oy, cphi, sphi, local_vertices):
+    s = local_vertices[:, :, 0]
+    e = local_vertices[:, :, 1]
+    return np.stack([
+        ox[:, None] + s * cphi[:, None] - e * sphi[:, None],
+        oy[:, None] + s * sphi[:, None] + e * cphi[:, None],
+    ], axis=2)
+
+
+def _self_contact_forces_np(
+    theta,
+    thetadot,
+    ox,
+    oy,
+    cphi,
+    sphi,
+    contact: SelfContactParams,
+):
+    """Penalty self-contact torques and maximum link-link penetration."""
+    n = len(theta)
+    tau = np.zeros(n)
+    local = np.asarray(contact.local_vertices, dtype=float)
+    polygons = _link_polygons_np(ox, oy, cphi, sphi, local)
+    max_penetration = 0.0
+    joint_indices = np.arange(n)
+    for link_a, link_b in _self_contact_pairs(n, contact.min_link_separation):
+        active, depth, normal, point = _convex_polygon_contact_np(
+            polygons[link_a], polygons[link_b],
+            contact.axis_smoothing, contact.support_smoothing,
+        )
+        if not active:
+            continue
+        max_penetration = max(max_penetration, depth)
+        upstream_a = joint_indices <= link_a
+        upstream_b = joint_indices <= link_b
+        Jax = np.where(upstream_a, -(point[1] - oy), 0.0)
+        Jay = np.where(upstream_a, point[0] - ox, 0.0)
+        Jbx = np.where(upstream_b, -(point[1] - oy), 0.0)
+        Jby = np.where(upstream_b, point[0] - ox, 0.0)
+        vel_a = np.array([Jax @ thetadot, Jay @ thetadot])
+        vel_b = np.array([Jbx @ thetadot, Jby @ thetadot])
+        rel_vel = vel_b - vel_a
+        vn = float(rel_vel @ normal)
+        normal_force = max(contact.stiffness * depth - contact.damping * min(vn, 0.0), 0.0)
+        tangent_vel = rel_vel - vn * normal
+        tangent_speed = float(np.linalg.norm(tangent_vel))
+        force_b = normal_force * normal
+        if contact.friction_mu > 0.0 and tangent_speed > 0.0:
+            force_b -= (
+                contact.friction_mu * normal_force * tangent_vel
+                / np.sqrt(tangent_speed * tangent_speed + contact.speed_smoothing**2)
+            )
+        tau += Jbx * force_b[0] + Jby * force_b[1]
+        tau -= Jax * force_b[0] + Jay * force_b[1]
+    return tau, max_penetration
+
+
+def max_self_penetration_np(theta: np.ndarray, params: RobotParams, contact: SelfContactParams) -> float:
+    """Maximum SAT penetration among configured non-neighboring link pairs."""
+    theta = np.asarray(theta, dtype=float)
+    phi = np.cumsum(theta)
+    lengths = np.asarray(params.L, dtype=float)
+    dx = lengths * np.cos(phi)
+    dy = lengths * np.sin(phi)
+    ox = np.concatenate([np.zeros(1), np.cumsum(dx)[:-1]])
+    oy = np.concatenate([np.zeros(1), np.cumsum(dy)[:-1]])
+    polygons = _link_polygons_np(
+        ox, oy, np.cos(phi), np.sin(phi),
+        np.asarray(contact.local_vertices),
+    )
+    maximum = 0.0
+    for link_a, link_b in _self_contact_pairs(params.n, contact.min_link_separation):
+        active, depth, _, _ = _convex_polygon_contact_np(polygons[link_a], polygons[link_b])
+        if active:
+            maximum = max(maximum, depth)
+    return maximum
+
+
+def max_self_penetration_details_np(
+    theta: np.ndarray, params: RobotParams, contact: SelfContactParams,
+) -> tuple[float, tuple[int, int] | None]:
+    """Maximum SAT penetration and the responsible link pair."""
+    theta = np.asarray(theta, dtype=float)
+    phi = np.cumsum(theta)
+    lengths = np.asarray(params.L, dtype=float)
+    dx = lengths * np.cos(phi)
+    dy = lengths * np.sin(phi)
+    ox = np.concatenate([np.zeros(1), np.cumsum(dx)[:-1]])
+    oy = np.concatenate([np.zeros(1), np.cumsum(dy)[:-1]])
+    polygons = _link_polygons_np(
+        ox, oy, np.cos(phi), np.sin(phi),
+        np.asarray(contact.local_vertices),
+    )
+    maximum = 0.0
+    maximum_pair = None
+    for link_a, link_b in _self_contact_pairs(params.n, contact.min_link_separation):
+        active, depth, _, _ = _convex_polygon_contact_np(polygons[link_a], polygons[link_b])
+        if active and depth > maximum:
+            maximum = depth
+            maximum_pair = (int(link_a), int(link_b))
+    return maximum, maximum_pair
 
 
 def _link_contact_forces_np(
@@ -751,7 +1114,18 @@ if njit is not None:
 
 
     @njit(cache=True)
-    def _cable_torque_numba(T, routing, ox, oy, cphi, sphi, cable_link_mu, out):
+    def _cable_torque_numba(
+        thetadot,
+        T,
+        routing,
+        ox,
+        oy,
+        cphi,
+        sphi,
+        cable_link_mu,
+        friction_velocity_scale,
+        out,
+    ):
         n = ox.shape[0]
         n_pts = routing.shape[0]
         px = np.empty(n_pts)
@@ -777,20 +1151,36 @@ if njit is not None:
             px[p] = base_x + s_off * c - e_off * s
             py[p] = base_y + s_off * s + e_off * c
 
-        running_tension = T
         for seg in range(n_pts - 1):
             vx = px[seg + 1] - px[seg]
             vy = py[seg + 1] - py[seg]
             seg_len = np.sqrt(vx * vx + vy * vy) + 1e-12
             ux_arr[seg] = vx / seg_len
             uy_arr[seg] = vy / seg_len
+
+        length_rate = 0.0
+        for j in range(n):
+            dL = 0.0
+            for seg in range(n_pts - 1):
+                link_a = int(routing[seg, 0])
+                link_b = int(routing[seg + 1, 0])
+                jax_a = -(py[seg] - oy[j]) if link_a >= j and link_a >= 0 else 0.0
+                jay_a = px[seg] - ox[j] if link_a >= j and link_a >= 0 else 0.0
+                jax_b = -(py[seg + 1] - oy[j]) if link_b >= j and link_b >= 0 else 0.0
+                jay_b = px[seg + 1] - ox[j] if link_b >= j and link_b >= 0 else 0.0
+                dL += ux_arr[seg] * (jax_b - jax_a) + uy_arr[seg] * (jay_b - jay_a)
+            length_rate += dL * thetadot[j]
+
+        gamma = np.tanh(length_rate / friction_velocity_scale)
+        running_tension = T
+        for seg in range(n_pts - 1):
             if seg > 0 and cable_link_mu > 0.0 and routing[seg, 0] >= 0.0:
                 dot = ux_arr[seg - 1] * ux_arr[seg] + uy_arr[seg - 1] * uy_arr[seg]
                 if dot < -1.0:
                     dot = -1.0
                 elif dot > 1.0:
                     dot = 1.0
-                running_tension *= np.exp(-cable_link_mu * np.arccos(dot))
+                running_tension *= np.exp(gamma * cable_link_mu * np.arccos(dot))
             tensions[seg] = running_tension
 
         for j in range(n):
@@ -976,6 +1366,271 @@ if njit is not None:
 
 
     @njit(cache=True)
+    def _self_contact_forces_numba(
+        thetadot,
+        ox,
+        oy,
+        cphi,
+        sphi,
+        local_vertices,
+        min_link_separation,
+        stiffness,
+        damping,
+        friction_mu,
+        speed_smoothing,
+        axis_smoothing,
+        support_smoothing,
+        tau,
+    ):
+        n = ox.shape[0]
+        max_penetration = 0.0
+        sum_penetration_sq = 0.0
+        p_count = local_vertices.shape[1]
+        poly_x = np.empty((n, p_count))
+        poly_y = np.empty((n, p_count))
+        axis_depths = np.empty(2 * p_count)
+        axis_xs = np.empty(2 * p_count)
+        axis_ys = np.empty(2 * p_count)
+        for link_i in range(n):
+            for p in range(p_count):
+                s_local = local_vertices[link_i, p, 0]
+                e_local = local_vertices[link_i, p, 1]
+                poly_x[link_i, p] = ox[link_i] + s_local * cphi[link_i] - e_local * sphi[link_i]
+                poly_y[link_i, p] = oy[link_i] + s_local * sphi[link_i] + e_local * cphi[link_i]
+
+        for link_a in range(n):
+            for link_b in range(link_a + min_link_separation, n):
+                min_ax = poly_x[link_a, 0]
+                max_ax = min_ax
+                min_ay = poly_y[link_a, 0]
+                max_ay = min_ay
+                min_bx = poly_x[link_b, 0]
+                max_bx = min_bx
+                min_by = poly_y[link_b, 0]
+                max_by = min_by
+                for p in range(1, p_count):
+                    min_ax = min(min_ax, poly_x[link_a, p])
+                    max_ax = max(max_ax, poly_x[link_a, p])
+                    min_ay = min(min_ay, poly_y[link_a, p])
+                    max_ay = max(max_ay, poly_y[link_a, p])
+                    min_bx = min(min_bx, poly_x[link_b, p])
+                    max_bx = max(max_bx, poly_x[link_b, p])
+                    min_by = min(min_by, poly_y[link_b, p])
+                    max_by = max(max_by, poly_y[link_b, p])
+                if max_ax <= min_bx or max_bx <= min_ax or max_ay <= min_by or max_by <= min_ay:
+                    continue
+
+                colliding = True
+                min_overlap = 1e300
+                normal_x = 0.0
+                normal_y = 0.0
+                axis_count = 0
+                for source in range(2):
+                    link_source = link_a if source == 0 else link_b
+                    for edge_i in range(p_count):
+                        edge_j = (edge_i + 1) % p_count
+                        edge_x = poly_x[link_source, edge_j] - poly_x[link_source, edge_i]
+                        edge_y = poly_y[link_source, edge_j] - poly_y[link_source, edge_i]
+                        axis_x = -edge_y
+                        axis_y = edge_x
+                        axis_norm = np.sqrt(axis_x * axis_x + axis_y * axis_y)
+                        if axis_norm <= 1e-12:
+                            continue
+                        axis_x /= axis_norm
+                        axis_y /= axis_norm
+                        proj_a_min = poly_x[link_a, 0] * axis_x + poly_y[link_a, 0] * axis_y
+                        proj_a_max = proj_a_min
+                        proj_b_min = poly_x[link_b, 0] * axis_x + poly_y[link_b, 0] * axis_y
+                        proj_b_max = proj_b_min
+                        for p in range(1, p_count):
+                            proj_a = poly_x[link_a, p] * axis_x + poly_y[link_a, p] * axis_y
+                            proj_b = poly_x[link_b, p] * axis_x + poly_y[link_b, p] * axis_y
+                            proj_a_min = min(proj_a_min, proj_a)
+                            proj_a_max = max(proj_a_max, proj_a)
+                            proj_b_min = min(proj_b_min, proj_b)
+                            proj_b_max = max(proj_b_max, proj_b)
+                        move_positive = proj_a_max - proj_b_min
+                        move_negative = proj_b_max - proj_a_min
+                        overlap = min(move_positive, move_negative)
+                        if overlap <= 0.0:
+                            colliding = False
+                            break
+                        direction = 1.0 if move_positive <= move_negative else -1.0
+                        axis_depths[axis_count] = overlap
+                        axis_xs[axis_count] = direction * axis_x
+                        axis_ys[axis_count] = direction * axis_y
+                        axis_count += 1
+                        if overlap < min_overlap:
+                            min_overlap = overlap
+                            normal_x = direction * axis_x
+                            normal_y = direction * axis_y
+                    if not colliding:
+                        break
+                if not colliding:
+                    continue
+                max_penetration = max(max_penetration, min_overlap)
+                sum_penetration_sq += min_overlap * min_overlap
+
+                normal_x = 0.0
+                normal_y = 0.0
+                for axis_i in range(axis_count):
+                    weight = np.exp(-(axis_depths[axis_i] - min_overlap) / axis_smoothing)
+                    normal_x += weight * axis_xs[axis_i]
+                    normal_y += weight * axis_ys[axis_i]
+                normal_norm = np.sqrt(normal_x * normal_x + normal_y * normal_y)
+                if normal_norm <= 1e-12:
+                    continue
+                normal_x /= normal_norm
+                normal_y /= normal_norm
+
+                best_proj_a = -1e300
+                best_proj_b = 1e300
+                for p in range(p_count):
+                    projection_a = poly_x[link_a, p] * normal_x + poly_y[link_a, p] * normal_y
+                    projection_b = poly_x[link_b, p] * normal_x + poly_y[link_b, p] * normal_y
+                    if projection_a > best_proj_a:
+                        best_proj_a = projection_a
+                    if projection_b < best_proj_b:
+                        best_proj_b = projection_b
+                support_ax = 0.0
+                support_ay = 0.0
+                support_bx = 0.0
+                support_by = 0.0
+                weight_sum_a = 0.0
+                weight_sum_b = 0.0
+                for p in range(p_count):
+                    projection_a = poly_x[link_a, p] * normal_x + poly_y[link_a, p] * normal_y
+                    projection_b = poly_x[link_b, p] * normal_x + poly_y[link_b, p] * normal_y
+                    weight_a = np.exp((projection_a - best_proj_a) / support_smoothing)
+                    weight_b = np.exp((best_proj_b - projection_b) / support_smoothing)
+                    support_ax += weight_a * poly_x[link_a, p]
+                    support_ay += weight_a * poly_y[link_a, p]
+                    support_bx += weight_b * poly_x[link_b, p]
+                    support_by += weight_b * poly_y[link_b, p]
+                    weight_sum_a += weight_a
+                    weight_sum_b += weight_b
+                contact_x = 0.5 * (support_ax / weight_sum_a + support_bx / weight_sum_b)
+                contact_y = 0.5 * (support_ay / weight_sum_a + support_by / weight_sum_b)
+
+                vel_ax = 0.0
+                vel_ay = 0.0
+                vel_bx = 0.0
+                vel_by = 0.0
+                for j in range(link_b + 1):
+                    Jx = -(contact_y - oy[j])
+                    Jy = contact_x - ox[j]
+                    if j <= link_a:
+                        vel_ax += Jx * thetadot[j]
+                        vel_ay += Jy * thetadot[j]
+                    vel_bx += Jx * thetadot[j]
+                    vel_by += Jy * thetadot[j]
+                rel_vx = vel_bx - vel_ax
+                rel_vy = vel_by - vel_ay
+                vn = rel_vx * normal_x + rel_vy * normal_y
+                force_mag = max(stiffness * min_overlap - damping * min(vn, 0.0), 0.0)
+                force_x = force_mag * normal_x
+                force_y = force_mag * normal_y
+                tangent_vx = rel_vx - vn * normal_x
+                tangent_vy = rel_vy - vn * normal_y
+                tangent_speed = np.sqrt(tangent_vx * tangent_vx + tangent_vy * tangent_vy)
+                if friction_mu > 0.0 and tangent_speed > 0.0:
+                    denom = np.sqrt(tangent_speed * tangent_speed + speed_smoothing * speed_smoothing)
+                    force_x -= friction_mu * force_mag * tangent_vx / denom
+                    force_y -= friction_mu * force_mag * tangent_vy / denom
+
+                for j in range(link_b + 1):
+                    Jx = -(contact_y - oy[j])
+                    Jy = contact_x - ox[j]
+                    tau[j] += Jx * force_x + Jy * force_y
+                    if j <= link_a:
+                        tau[j] -= Jx * force_x + Jy * force_y
+        return max_penetration, sum_penetration_sq
+
+
+    @njit(cache=True)
+    def _project_self_contact_numba(
+        theta,
+        L,
+        m,
+        r,
+        Iz,
+        local_vertices,
+        min_link_separation,
+        axis_smoothing,
+        support_smoothing,
+        tolerance,
+        max_iterations,
+    ):
+        """Mass-weighted position projection for hard non-penetration."""
+        n = theta.shape[0]
+        correction_total = np.zeros(n)
+        zero_velocity = np.zeros(n)
+        tau = np.zeros(n)
+        max_penetration = 0.0
+
+        for _ in range(max_iterations):
+            phi = np.empty(n)
+            cphi = np.empty(n)
+            sphi = np.empty(n)
+            ox = np.empty(n)
+            oy = np.empty(n)
+            cx = np.empty(n)
+            cy = np.empty(n)
+            angle = 0.0
+            x = 0.0
+            yy = 0.0
+            for i in range(n):
+                angle += theta[i]
+                phi[i] = angle
+                cphi[i] = np.cos(angle)
+                sphi[i] = np.sin(angle)
+                ox[i] = x
+                oy[i] = yy
+                cx[i] = x + r[i] * cphi[i]
+                cy[i] = yy + r[i] * sphi[i]
+                x += L[i] * cphi[i]
+                yy += L[i] * sphi[i]
+
+            tau[:] = 0.0
+            max_penetration, sum_penetration_sq = _self_contact_forces_numba(
+                zero_velocity, ox, oy, cphi, sphi, local_vertices,
+                min_link_separation, 1.0, 0.0, 0.0, 1.0,
+                axis_smoothing, support_smoothing, tau,
+            )
+            if max_penetration <= tolerance:
+                break
+
+            mass_matrix = np.empty((n, n))
+            for a in range(n):
+                for b in range(n):
+                    total = 0.0
+                    start = a if a > b else b
+                    for k in range(start, n):
+                        Jxa = -(cy[k] - oy[a])
+                        Jya = cx[k] - ox[a]
+                        Jxb = -(cy[k] - oy[b])
+                        Jyb = cx[k] - ox[b]
+                        total += m[k] * (Jxa * Jxb + Jya * Jyb) + Iz[k]
+                    mass_matrix[a, b] = total
+
+            direction = np.linalg.solve(mass_matrix, tau)
+            directional_compliance = np.dot(tau, direction)
+            if directional_compliance <= 1e-30 or not np.isfinite(directional_compliance):
+                break
+            scale = 0.8 * sum_penetration_sq / directional_compliance
+            increment = scale * direction
+            # A bounded angular correction keeps a pathological deep overlap
+            # from throwing the chain through another link in one iteration.
+            max_increment = np.max(np.abs(increment))
+            if max_increment > 0.10:
+                increment *= 0.10 / max_increment
+            theta += increment
+            correction_total += increment
+
+        return correction_total, max_penetration
+
+
+    @njit(cache=True)
     def _rhs_numba_core(
         y,
         T_L,
@@ -994,6 +1649,7 @@ if njit is not None:
         routing_L,
         routing_R,
         cable_link_mu,
+        cable_friction_velocity_scale,
         has_object,
         object_radius,
         object_mass,
@@ -1005,6 +1661,15 @@ if njit is not None:
         contact_stiffness,
         contact_damping,
         link_mu,
+        has_self_contact,
+        self_vertices,
+        self_min_link_separation,
+        self_stiffness,
+        self_damping,
+        self_friction_mu,
+        self_speed_smoothing,
+        self_axis_smoothing,
+        self_support_smoothing,
     ):
         n = L.shape[0]
         theta = y[:n]
@@ -1049,8 +1714,14 @@ if njit is not None:
         tau = np.empty(n)
         cable_L = np.empty(n)
         cable_R = np.empty(n)
-        _cable_torque_numba(T_L, routing_L, ox, oy, cphi, sphi, cable_link_mu, cable_L)
-        _cable_torque_numba(T_R, routing_R, ox, oy, cphi, sphi, cable_link_mu, cable_R)
+        _cable_torque_numba(
+            thetadot, T_L, routing_L, ox, oy, cphi, sphi,
+            cable_link_mu, cable_friction_velocity_scale, cable_L,
+        )
+        _cable_torque_numba(
+            thetadot, T_R, routing_R, ox, oy, cphi, sphi,
+            cable_link_mu, cable_friction_velocity_scale, cable_R,
+        )
         for i in range(n):
             over = _smooth_max_numba(theta[i] - theta_max[i], delta)
             under = -_smooth_max_numba(-(theta[i] - theta_min[i]), delta)
@@ -1061,6 +1732,14 @@ if njit is not None:
                 + tau_limit
                 + cable_L[i]
                 + cable_R[i]
+            )
+
+        if has_self_contact:
+            _self_contact_forces_numba(
+                thetadot, ox, oy, cphi, sphi, self_vertices,
+                self_min_link_separation, self_stiffness, self_damping,
+                self_friction_mu, self_speed_smoothing, self_axis_smoothing,
+                self_support_smoothing, tau,
             )
 
         if has_object:
@@ -1111,6 +1790,7 @@ def make_static_residual_np(
     tension_left: Callable[[float], float],
     tension_right: Callable[[float], float],
     limit_smoothing: float = 1e-2,
+    self_contact: SelfContactParams | None = None,
 ):
     """Static torque residual r(theta, t). Zero == equilibrium pose.
 
@@ -1130,6 +1810,8 @@ def make_static_residual_np(
     routing_L = np.asarray(params.routing_left)
     routing_R = np.asarray(params.routing_right)
     cable_link_mu = float(params.cable_link_mu)
+    friction_velocity_scale = float(params.cable_friction_velocity_scale)
+    stationary = np.zeros(n)
 
     def smooth_max(x):
         return 0.5 * (x + np.sqrt(x * x + delta * delta))
@@ -1155,9 +1837,21 @@ def make_static_residual_np(
         under = -smooth_max(-(theta - theta_min))
         tau_limit = -k_stop * (over + under)
         tau_spring = -k_spring * (theta - theta_rest)
-        tau_cable_L = _cable_torque_np(theta, T_L, routing_L, ox, oy, cphi, sphi, cable_link_mu)
-        tau_cable_R = _cable_torque_np(theta, T_R, routing_R, ox, oy, cphi, sphi, cable_link_mu)
-        return tau_spring + tau_limit + tau_cable_L + tau_cable_R
+        tau_cable_L = _cable_torque_np(
+            theta, stationary, T_L, routing_L, ox, oy, cphi, sphi,
+            cable_link_mu, friction_velocity_scale,
+        )
+        tau_cable_R = _cable_torque_np(
+            theta, stationary, T_R, routing_R, ox, oy, cphi, sphi,
+            cable_link_mu, friction_velocity_scale,
+        )
+        tau = tau_spring + tau_limit + tau_cable_L + tau_cable_R
+        if self_contact is not None:
+            tau_self, _ = _self_contact_forces_np(
+                theta, stationary, ox, oy, cphi, sphi, self_contact,
+            )
+            tau = tau + tau_self
+        return tau
 
     return residual
 
@@ -1169,6 +1863,7 @@ def make_rhs_np(
     limit_smoothing: float = 1e-2,
     object_params: CylinderObjectParams | None = None,
     link_contact: LinkContactParams | None = None,
+    self_contact: SelfContactParams | None = None,
 ):
     """Pure-numpy rhs(t, y) for scipy.integrate.solve_ivp. No JAX, no compile.
 
@@ -1192,6 +1887,7 @@ def make_rhs_np(
     routing_L = np.asarray(params.routing_left)
     routing_R = np.asarray(params.routing_right)
     cable_link_mu = float(params.cable_link_mu)
+    friction_velocity_scale = float(params.cable_friction_velocity_scale)
     tri = np.tri(n)
 
     def smooth_max(x):
@@ -1229,10 +1925,21 @@ def make_rhs_np(
         tau_limit = -k_stop * (over + under)
         tau_spring = -k_spring * (theta - theta_rest)
         tau_damp = -damping_alpha * k_spring * thetadot
-        tau_cable_L = _cable_torque_np(theta, T_L, routing_L, ox, oy, cphi, sphi, cable_link_mu)
-        tau_cable_R = _cable_torque_np(theta, T_R, routing_R, ox, oy, cphi, sphi, cable_link_mu)
+        tau_cable_L = _cable_torque_np(
+            theta, thetadot, T_L, routing_L, ox, oy, cphi, sphi,
+            cable_link_mu, friction_velocity_scale,
+        )
+        tau_cable_R = _cable_torque_np(
+            theta, thetadot, T_R, routing_R, ox, oy, cphi, sphi,
+            cable_link_mu, friction_velocity_scale,
+        )
 
         tau = tau_spring + tau_damp + tau_limit + tau_cable_L + tau_cable_R
+        if self_contact is not None:
+            tau_self, _ = _self_contact_forces_np(
+                theta, thetadot, ox, oy, cphi, sphi, self_contact,
+            )
+            tau = tau + tau_self
         object_derivative = np.empty(0)
         if has_object:
             assert object_params is not None
@@ -1278,11 +1985,35 @@ def make_rhs_numba(
     limit_smoothing: float = 1e-2,
     object_params: CylinderObjectParams | None = None,
     link_contact: LinkContactParams | None = None,
+    self_contact: SelfContactParams | None = None,
 ):
     """Numba-compiled equivalent of `make_rhs_np` for SciPy solvers."""
     if njit is None:
         raise RuntimeError("Numba is not installed. Install `numba` or pass --numpy.")
 
+    core_args = _prepare_numba_core_args(
+        params, object_params, link_contact, self_contact,
+    )
+
+    def rhs(t, y):
+        return _rhs_numba_core(
+            y,
+            float(tension_left(t)),
+            float(tension_right(t)),
+            float(limit_smoothing),
+            *core_args,
+        )
+
+    return rhs
+
+
+def _prepare_numba_core_args(
+    params: RobotParams,
+    object_params: CylinderObjectParams | None,
+    link_contact: LinkContactParams | None,
+    self_contact: SelfContactParams | None,
+):
+    """Pack the immutable arguments shared by Numba RHS and integrator calls."""
     n = params.n
     L = np.asarray(params.L, dtype=np.float64)
     m = np.asarray(params.m, dtype=np.float64)
@@ -1297,6 +2028,7 @@ def make_rhs_numba(
     routing_L = np.asarray(params.routing_left, dtype=np.float64)
     routing_R = np.asarray(params.routing_right, dtype=np.float64)
     cable_link_mu = float(params.cable_link_mu)
+    cable_friction_velocity_scale = float(params.cable_friction_velocity_scale)
 
     has_object = object_params is not None
     if object_params is None:
@@ -1324,36 +2056,188 @@ def make_rhs_numba(
         contact_damping = float(link_contact.damping)
         link_mu = float(link_contact.link_mu)
 
-    def rhs(t, y):
-        return _rhs_numba_core(
-            y,
-            float(tension_left(t)),
-            float(tension_right(t)),
-            float(limit_smoothing),
-            L,
-            m,
-            r,
-            Iz,
-            k_spring,
-            theta_rest,
-            theta_min,
-            theta_max,
-            k_stop,
-            damping_alpha,
-            routing_L,
-            routing_R,
-            cable_link_mu,
-            has_object,
-            object_radius,
-            object_mass,
-            table_mu,
-            gravity,
-            friction_speed_smoothing,
-            has_link_contact,
-            local_vertices,
-            contact_stiffness,
-            contact_damping,
-            link_mu,
-        )
+    has_self_contact = self_contact is not None
+    if self_contact is None:
+        self_vertices = np.zeros((n, 1, 2), dtype=np.float64)
+        self_min_link_separation = n + 1
+        self_stiffness = 0.0
+        self_damping = 0.0
+        self_friction_mu = 0.0
+        self_speed_smoothing = 1.0
+        self_axis_smoothing = 1.0
+        self_support_smoothing = 1.0
+    else:
+        self_vertices = np.asarray(self_contact.local_vertices, dtype=np.float64)
+        self_min_link_separation = int(self_contact.min_link_separation)
+        self_stiffness = float(self_contact.stiffness)
+        self_damping = float(self_contact.damping)
+        self_friction_mu = float(self_contact.friction_mu)
+        self_speed_smoothing = float(self_contact.speed_smoothing)
+        self_axis_smoothing = float(self_contact.axis_smoothing)
+        self_support_smoothing = float(self_contact.support_smoothing)
 
-    return rhs
+    return (
+        L, m, r, Iz, k_spring, theta_rest, theta_min, theta_max, k_stop,
+        damping_alpha, routing_L, routing_R, cable_link_mu,
+        cable_friction_velocity_scale, has_object, object_radius, object_mass,
+        table_mu, gravity, friction_speed_smoothing, has_link_contact,
+        local_vertices, contact_stiffness, contact_damping, link_mu,
+        has_self_contact, self_vertices, self_min_link_separation,
+        self_stiffness, self_damping, self_friction_mu, self_speed_smoothing,
+        self_axis_smoothing, self_support_smoothing,
+    )
+
+
+def make_fixed_step_numba_integrator(
+    params: RobotParams,
+    limit_smoothing: float = 1e-2,
+    object_params: CylinderObjectParams | None = None,
+    link_contact: LinkContactParams | None = None,
+    self_contact: SelfContactParams | None = None,
+    projection_tolerance: float = 2e-5,
+    projection_iterations: int = 8,
+):
+    """Return a compiled RK4 + hard-contact integrator.
+
+    Cable tensions are supplied at every half-step. Keeping the complete time
+    loop inside Numba avoids Python callbacks. Self-contact and joint stops are
+    projected as hard constraints, removing their artificial penalty-spring
+    frequencies while preserving the unconstrained equations of motion.
+    """
+    if njit is None:
+        raise RuntimeError("Numba is not installed.")
+
+    core_args = _prepare_numba_core_args(
+        params, object_params, link_contact, self_contact,
+    )
+    dynamics_args_list = list(core_args)
+    dynamics_args_list[8] = np.zeros_like(dynamics_args_list[8])
+    dynamics_args_list[25] = False
+    dynamics_args = tuple(dynamics_args_list)
+    theta_min = np.asarray(params.theta_min, dtype=np.float64)
+    theta_max = np.asarray(params.theta_max, dtype=np.float64)
+    L = np.asarray(params.L, dtype=np.float64)
+    m = np.asarray(params.m, dtype=np.float64)
+    r = np.asarray(params.r, dtype=np.float64)
+    Iz = np.asarray(params.Iz, dtype=np.float64)
+    has_hard_self_contact = self_contact is not None
+    if self_contact is None:
+        self_vertices = np.zeros((params.n, 1, 2), dtype=np.float64)
+        self_min_link_separation = params.n + 1
+        self_axis_smoothing = 1.0
+        self_support_smoothing = 1.0
+    else:
+        self_vertices = np.asarray(self_contact.local_vertices, dtype=np.float64)
+        self_min_link_separation = int(self_contact.min_link_separation)
+        self_axis_smoothing = float(self_contact.axis_smoothing)
+        self_support_smoothing = float(self_contact.support_smoothing)
+    delta = float(limit_smoothing)
+    projection_tolerance = float(projection_tolerance)
+    projection_iterations = int(projection_iterations)
+    n_joints = int(params.n)
+
+    @njit
+    def integrate(y0, tension_left_half_steps, tension_right_half_steps, dt, substeps_per_frame):
+        n_frames = (tension_left_half_steps.shape[0] - 1) // (2 * substeps_per_frame) + 1
+        state_size = y0.shape[0]
+        output = np.empty((n_frames, state_size))
+        output[0] = y0
+        y = y0.copy()
+        half_index = 0
+
+        for frame_i in range(1, n_frames):
+            for _ in range(substeps_per_frame):
+                k1 = _rhs_numba_core(
+                    y, tension_left_half_steps[half_index],
+                    tension_right_half_steps[half_index], delta, *dynamics_args,
+                )
+                y2 = y + 0.5 * dt * k1
+                k2 = _rhs_numba_core(
+                    y2, tension_left_half_steps[half_index + 1],
+                    tension_right_half_steps[half_index + 1], delta, *dynamics_args,
+                )
+                y3 = y + 0.5 * dt * k2
+                k3 = _rhs_numba_core(
+                    y3, tension_left_half_steps[half_index + 1],
+                    tension_right_half_steps[half_index + 1], delta, *dynamics_args,
+                )
+                y4 = y + dt * k3
+                k4 = _rhs_numba_core(
+                    y4, tension_left_half_steps[half_index + 2],
+                    tension_right_half_steps[half_index + 2], delta, *dynamics_args,
+                )
+                y += (dt / 6.0) * (k1 + 2.0 * k2 + 2.0 * k3 + k4)
+
+                correction = np.zeros(n_joints)
+                if has_hard_self_contact:
+                    correction, _ = _project_self_contact_numba(
+                        y[:n_joints], L, m, r, Iz, self_vertices,
+                        self_min_link_separation, self_axis_smoothing,
+                        self_support_smoothing, projection_tolerance,
+                        projection_iterations,
+                    )
+                for joint_i in range(n_joints):
+                    if y[joint_i] < theta_min[joint_i]:
+                        correction[joint_i] += theta_min[joint_i] - y[joint_i]
+                        y[joint_i] = theta_min[joint_i]
+                        if y[n_joints + joint_i] < 0.0:
+                            y[n_joints + joint_i] = 0.0
+                    elif y[joint_i] > theta_max[joint_i]:
+                        correction[joint_i] += theta_max[joint_i] - y[joint_i]
+                        y[joint_i] = theta_max[joint_i]
+                        if y[n_joints + joint_i] > 0.0:
+                            y[n_joints + joint_i] = 0.0
+                    velocity_correction = correction[joint_i] / dt
+                    velocity_correction = min(max(velocity_correction, -5.0), 5.0)
+                    y[n_joints + joint_i] += velocity_correction
+                half_index += 2
+            output[frame_i] = y
+        return output
+
+    return integrate
+
+
+def make_cable_torque_numba(params: RobotParams):
+    """Return a compiled cable-torque evaluator for external physics engines."""
+    if njit is None:
+        raise RuntimeError("Numba is not installed.")
+    n = params.n
+    lengths = np.asarray(params.L, dtype=np.float64)
+    routing_L = np.asarray(params.routing_left, dtype=np.float64)
+    routing_R = np.asarray(params.routing_right, dtype=np.float64)
+    cable_link_mu = float(params.cable_link_mu)
+    velocity_scale = float(params.cable_friction_velocity_scale)
+
+    @njit
+    def evaluate(theta, thetadot, tension_left, tension_right):
+        ox = np.empty(n)
+        oy = np.empty(n)
+        cphi = np.empty(n)
+        sphi = np.empty(n)
+        angle = 0.0
+        x = 0.0
+        y = 0.0
+        for i in range(n):
+            angle += theta[i]
+            cphi[i] = np.cos(angle)
+            sphi[i] = np.sin(angle)
+            ox[i] = x
+            oy[i] = y
+            # The next routing point is expressed at the next joint; its
+            # location is already encoded in the routing table.
+            if i + 1 < n:
+                x += lengths[i] * cphi[i]
+                y += lengths[i] * sphi[i]
+        torque_left = np.empty(n)
+        torque_right = np.empty(n)
+        _cable_torque_numba(
+            thetadot, tension_left, routing_L, ox, oy, cphi, sphi,
+            cable_link_mu, velocity_scale, torque_left,
+        )
+        _cable_torque_numba(
+            thetadot, tension_right, routing_R, ox, oy, cphi, sphi,
+            cable_link_mu, velocity_scale, torque_right,
+        )
+        return torque_left + torque_right
+
+    return evaluate

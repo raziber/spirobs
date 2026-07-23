@@ -51,6 +51,7 @@ from matplotlib.patches import Circle
 from matplotlib.patches import Polygon
 from scipy.integrate import odeint
 from scipy.integrate import solve_ivp
+from scipy.optimize import least_squares, root
 finish_step(
     "Import dependencies",
     _import_started,
@@ -61,15 +62,20 @@ from model import (
     CylinderObjectParams,
     LinkContactParams,
     RobotParams,
+    SelfContactParams,
     chain_polyline,
     cable_polyline,
     link_frames,
     make_rhs,
     make_rhs_jax_contact,
     make_rhs_jax,
+    make_cable_torque_numba,
+    make_fixed_step_numba_integrator,
     make_rhs_numba,
     make_rhs_np,
     make_static_residual_np,
+    max_self_penetration_details_np,
+    max_self_penetration_np,
 )
 import config
 
@@ -114,6 +120,10 @@ def params_from_config() -> RobotParams:
     routing_left = jnp.stack([link_idx_col, s_col, e_left_col], axis=1)
     routing_right = jnp.stack([link_idx_col, s_col, e_right_col], axis=1)
 
+    friction_velocity_scale = float(config.CABLE_FRICTION_VELOCITY_SCALE)
+    if friction_velocity_scale <= 0.0:
+        raise ValueError("CABLE_FRICTION_VELOCITY_SCALE must be positive")
+
     return RobotParams(
         n=n,
         L=L, m=m, r=r, Iz=Iz,
@@ -129,6 +139,7 @@ def params_from_config() -> RobotParams:
         routing_left=routing_left,
         routing_right=routing_right,
         cable_link_mu=float(config.CABLE_LINK_FRICTION_COEFF),
+        cable_friction_velocity_scale=friction_velocity_scale,
     )
 
 
@@ -157,8 +168,37 @@ def link_contact_from_config(params: RobotParams) -> LinkContactParams | None:
     )
 
 
+def self_contact_from_config(params: RobotParams) -> SelfContactParams | None:
+    if not getattr(config, 'SELF_CONTACT_ENABLED', False):
+        return None
+    min_separation = int(config.SELF_CONTACT_MIN_LINK_SEPARATION)
+    if min_separation < 2:
+        raise ValueError("SELF_CONTACT_MIN_LINK_SEPARATION must be at least 2")
+    values = {
+        'SELF_CONTACT_STIFFNESS': float(config.SELF_CONTACT_STIFFNESS),
+        'SELF_CONTACT_DAMPING': float(config.SELF_CONTACT_DAMPING),
+        'SELF_CONTACT_SPEED_SMOOTHING': float(config.SELF_CONTACT_SPEED_SMOOTHING),
+        'SELF_CONTACT_AXIS_SMOOTHING': float(config.SELF_CONTACT_AXIS_SMOOTHING),
+        'SELF_CONTACT_SUPPORT_SMOOTHING': float(config.SELF_CONTACT_SUPPORT_SMOOTHING),
+        'SELF_CONTACT_MAX_PENETRATION': float(config.SELF_CONTACT_MAX_PENETRATION),
+    }
+    if any(value <= 0.0 for value in values.values()):
+        raise ValueError(f"Self-contact parameters must be positive: {values}")
+    return SelfContactParams(
+        local_vertices=_link_shape_vertices_local(params),
+        stiffness=values['SELF_CONTACT_STIFFNESS'],
+        damping=values['SELF_CONTACT_DAMPING'],
+        friction_mu=float(config.SELF_CONTACT_FRICTION_COEFF),
+        speed_smoothing=values['SELF_CONTACT_SPEED_SMOOTHING'],
+        axis_smoothing=values['SELF_CONTACT_AXIS_SMOOTHING'],
+        support_smoothing=values['SELF_CONTACT_SUPPORT_SMOOTHING'],
+        min_link_separation=min_separation,
+    )
+
+
 def run_static(
     params: RobotParams,
+    self_contact: SelfContactParams | None = None,
     t_end: float = config.T_END,
     n_frames: int = config.N_FRAMES,
     xtol: float = 1e-6,
@@ -178,6 +218,7 @@ def run_static(
     residual = make_static_residual_np(
         params, tension_schedule_left, tension_schedule_right,
         limit_smoothing=config.LIMIT_SMOOTHING_RAD,
+        self_contact=self_contact,
     )
     finish_step("Build static residual", step)
     n = params.n
@@ -186,11 +227,14 @@ def run_static(
     theta_prev = np.zeros(n)
     total_nfev = 0
     n_warn = 0
+    max_residual = 0.0
+    max_residual_time = 0.0
 
     step = start_step(f"Solve static poses ({len(ts)} frames)")
     for i, t in enumerate(ts):
         sol = root(residual, theta_prev, args=(float(t),),
                    method='hybr', options={'xtol': xtol})
+        residual_norm = float(np.linalg.norm(residual(sol.x, float(t)), ord=np.inf))
         # hybr returns success=False with ier=3 when the iterate stops moving
         # at machine precision -- that's a converged solution, not a failure.
         # Only warn on genuine divergence (max-iter, singular Jacobian).
@@ -200,11 +244,23 @@ def run_static(
         theta_prev = sol.x
         thetas[:, i] = sol.x
         total_nfev += int(sol.nfev)
+        if not np.isfinite(residual_norm):
+            raise RuntimeError(f"Static solve produced a non-finite residual at t={t:.3f}s")
+        if residual_norm > max_residual:
+            max_residual = residual_norm
+            max_residual_time = float(t)
     finish_step(
         f"Solve static poses ({len(ts)} frames)",
         step,
-        f"{total_nfev} residual evals, {total_nfev / len(ts):.1f}/frame",
+        f"{total_nfev} residual evals, {total_nfev / len(ts):.1f}/frame, "
+        f"max_residual={max_residual:.3g}Nm at t={max_residual_time:.3f}s",
     )
+    residual_limit = float(config.STATIC_MAX_TORQUE_RESIDUAL)
+    if max_residual > residual_limit:
+        raise RuntimeError(
+            f"Static equilibrium invariant failed: {max_residual:.6g}Nm residual "
+            f"at t={max_residual_time:.3f}s exceeds {residual_limit:.6g}Nm"
+        )
 
     y = np.vstack([thetas, np.zeros_like(thetas)])  # thetadot kept zero for plotting compat
     return SimpleNamespace(
@@ -217,6 +273,7 @@ def run_numpy(
     params: RobotParams,
     object_params: CylinderObjectParams | None = None,
     link_contact: LinkContactParams | None = None,
+    self_contact: SelfContactParams | None = None,
     t_end: float = config.T_END,
     n_frames: int = config.N_FRAMES,
     method: str = 'RK45',
@@ -230,6 +287,7 @@ def run_numpy(
         limit_smoothing=config.LIMIT_SMOOTHING_RAD,
         object_params=object_params,
         link_contact=link_contact,
+        self_contact=self_contact,
     )
     finish_step("Build NumPy RHS", step)
     n = params.n
@@ -273,6 +331,7 @@ def run_numba(
     params: RobotParams,
     object_params: CylinderObjectParams | None = None,
     link_contact: LinkContactParams | None = None,
+    self_contact: SelfContactParams | None = None,
     t_end: float = config.T_END,
     n_frames: int = config.N_FRAMES,
     method: str = 'RK45',
@@ -288,6 +347,7 @@ def run_numba(
         limit_smoothing=config.LIMIT_SMOOTHING_RAD,
         object_params=object_params,
         link_contact=link_contact,
+        self_contact=self_contact,
     )
     finish_step("Build Numba RHS", step)
 
@@ -332,10 +392,260 @@ def run_numba(
     return sol
 
 
+def run_numba_fixed(
+    params: RobotParams,
+    object_params: CylinderObjectParams | None = None,
+    link_contact: LinkContactParams | None = None,
+    self_contact: SelfContactParams | None = None,
+    t_end: float = config.T_END,
+    n_frames: int = config.N_FRAMES,
+    max_dt: float = config.NUMBA_CONTACT_DT,
+):
+    """Bounded-work compiled RK4 path for the nonsmooth contact equations."""
+    from types import SimpleNamespace
+
+    if max_dt <= 0.0:
+        raise ValueError("NUMBA_CONTACT_DT must be positive")
+
+    n = params.n
+    y0 = np.zeros(2 * n + (4 if object_params is not None else 0))
+    if object_params is not None:
+        y0[2 * n:2 * n + 2] = object_params.initial_position
+        y0[2 * n + 2:2 * n + 4] = object_params.initial_velocity
+
+    frame_dt = t_end / max(n_frames - 1, 1)
+    substeps_per_frame = max(1, int(np.ceil(frame_dt / max_dt)))
+    dt = frame_dt / substeps_per_frame
+    total_steps = substeps_per_frame * max(n_frames - 1, 0)
+    half_times = np.linspace(0.0, t_end, 2 * total_steps + 1)
+    tension_left_half_steps = np.asarray(
+        tension_schedule_left(jnp.asarray(half_times)), dtype=np.float64,
+    )
+    tension_right_half_steps = np.asarray(
+        tension_schedule_right(jnp.asarray(half_times)), dtype=np.float64,
+    )
+
+    step = start_step("Build compiled contact integrator")
+    integrate = make_fixed_step_numba_integrator(
+        params,
+        limit_smoothing=config.LIMIT_SMOOTHING_RAD,
+        object_params=object_params,
+        link_contact=link_contact,
+        self_contact=self_contact,
+        projection_tolerance=config.NUMBA_CONTACT_PROJECTION_TOL,
+        projection_iterations=config.NUMBA_CONTACT_PROJECTION_ITERS,
+    )
+    finish_step("Build compiled contact integrator", step)
+
+    step_label = "Compile and integrate contact ODE (RK4, Numba)"
+    step = start_step(
+        f"{step_label} dt={dt:g}, steps={total_steps}"
+    )
+    ys = integrate(
+        y0, tension_left_half_steps, tension_right_half_steps,
+        dt, substeps_per_frame,
+    )
+    finish_step(
+        step_label, step,
+        f"rhs={4 * total_steps}, frames={n_frames}",
+    )
+    finite = bool(np.all(np.isfinite(ys)))
+    return SimpleNamespace(
+        t=np.linspace(0.0, t_end, n_frames),
+        y=ys.T,
+        success=finite,
+        message=f'numba-fixed-rk4 dt={dt:g}' if finite else f'non-finite state at dt={dt:g}',
+        nfev=4 * total_steps,
+        njev=0,
+    )
+
+
+def run_numba_implicit(
+    params: RobotParams,
+    object_params: CylinderObjectParams | None = None,
+    link_contact: LinkContactParams | None = None,
+    self_contact: SelfContactParams | None = None,
+    t_end: float = config.T_END,
+    n_frames: int = config.N_FRAMES,
+    substeps_per_frame: int = config.NUMBA_IMPLICIT_SUBSTEPS_PER_FRAME,
+):
+    """L-stable stepping with hard joint bounds and bounded nonlinear solves."""
+    from dataclasses import replace
+    from types import SimpleNamespace
+
+    solver_params = replace(
+        params, k_stop=jnp.zeros_like(params.k_stop),
+    )
+    rhs = make_rhs_numba(
+        solver_params, tension_schedule_left, tension_schedule_right,
+        limit_smoothing=config.LIMIT_SMOOTHING_RAD,
+        object_params=object_params, link_contact=link_contact,
+        self_contact=self_contact,
+    )
+    n = params.n
+    y = np.zeros(2 * n + (4 if object_params is not None else 0))
+    if object_params is not None:
+        y[2 * n:2 * n + 2] = object_params.initial_position
+        y[2 * n + 2:2 * n + 4] = object_params.initial_velocity
+    _ = rhs(0.0, y)
+
+    ts = np.linspace(0.0, t_end, n_frames)
+    ys = np.empty((n_frames, y.size))
+    ys[0] = y
+    dt = (ts[1] - ts[0]) / substeps_per_frame if n_frames > 1 else 0.0
+    total_nfev = 0
+    q_lower = np.asarray(params.theta_min, dtype=float)
+    q_upper = np.asarray(params.theta_max, dtype=float)
+    if object_params is not None:
+        q_lower = np.concatenate([q_lower, np.full(2, -np.inf)])
+        q_upper = np.concatenate([q_upper, np.full(2, np.inf)])
+    success = True
+    message = "completed"
+    started = start_step(
+        f"Integrate contact ODE (backward Euler, Numba) dt={dt:g}"
+    )
+    for frame_i in range(1, n_frames):
+        for substep_i in range(substeps_per_frame):
+            t_next = ts[frame_i - 1] + (substep_i + 1) * dt
+            y_previous = y.copy()
+            if object_params is None:
+                q_previous = y_previous[:n].copy()
+                v_previous = y_previous[n:2 * n].copy()
+            else:
+                q_previous = np.concatenate([
+                    y_previous[:n], y_previous[2 * n:2 * n + 2],
+                ])
+                v_previous = np.concatenate([
+                    y_previous[n:2 * n], y_previous[2 * n + 2:2 * n + 4],
+                ])
+
+            step_nfev = [0]
+
+            def residual(q_candidate):
+                step_nfev[0] += 1
+                v_candidate = (q_candidate - q_previous) / dt
+                state_candidate = np.empty_like(y_previous)
+                state_candidate[:n] = q_candidate[:n]
+                state_candidate[n:2 * n] = v_candidate[:n]
+                if object_params is not None:
+                    state_candidate[2 * n:2 * n + 2] = q_candidate[n:n + 2]
+                    state_candidate[2 * n + 2:2 * n + 4] = v_candidate[n:n + 2]
+                derivative = rhs(t_next, state_candidate)
+                acceleration = derivative[n:2 * n]
+                if object_params is not None:
+                    acceleration = np.concatenate([
+                        acceleration, derivative[2 * n + 2:2 * n + 4],
+                    ])
+                equation_residual = (
+                    q_candidate - q_previous - dt * v_previous
+                    - dt * dt * acceleration
+                )
+                # Natural-map residual for unilateral hard joint bounds. It is
+                # zero both for free motion and when the required constraint
+                # reaction points inward from an active limit.
+                projected_target = np.minimum(
+                    np.maximum(
+                        q_candidate[:n] - equation_residual[:n],
+                        q_lower[:n],
+                    ),
+                    q_upper[:n],
+                )
+                equation_residual[:n] = q_candidate[:n] - projected_target
+                return equation_residual
+
+            q_guess = np.minimum(
+                np.maximum(q_previous + dt * v_previous, q_lower + 1e-12),
+                q_upper - 1e-12,
+            )
+            result = root(
+                residual, q_guess, method='hybr',
+                options={'xtol': 1e-8, 'maxfev': 300},
+            )
+            residual_inf = float(np.max(np.abs(result.fun)))
+            acceptable_residual = residual_inf <= 1e-7
+            if not result.success or not acceptable_residual:
+                result = least_squares(
+                    residual, result.x, method='trf', x_scale='jac',
+                    ftol=1e-9, xtol=1e-9, gtol=1e-9,
+                    max_nfev=120,
+                )
+                residual_inf = float(np.max(np.abs(result.fun)))
+                acceptable_residual = residual_inf <= 1e-7
+            total_nfev += step_nfev[0]
+            if (
+                (not result.success and not acceptable_residual)
+                or not np.all(np.isfinite(result.x))
+            ):
+                success = False
+                message = (
+                    f"nonlinear solve failed at t={t_next:.6f}s "
+                    f"(residual={residual_inf:.3g}): {result.message}"
+                )
+                break
+            q = np.minimum(np.maximum(np.asarray(result.x), q_lower), q_upper)
+            v = (q - q_previous) / dt
+            y[:n] = q[:n]
+            y[n:2 * n] = v[:n]
+            if object_params is not None:
+                y[2 * n:2 * n + 2] = q[n:n + 2]
+                y[2 * n + 2:2 * n + 4] = v[n:n + 2]
+        ys[frame_i] = y
+        if not success:
+            ys[frame_i:] = y
+            break
+        if frame_i % 25 == 0:
+            log(
+                f"Implicit stepping: t={ts[frame_i]:.3f}/{t_end:.1f}s | "
+                f"nonlinear_rhs={total_nfev}"
+            )
+    finish_step(
+        "Integrate contact ODE (backward Euler, Numba)", started,
+        f"success={success}, rhs={total_nfev}, frames={n_frames}",
+    )
+    return SimpleNamespace(
+        t=ts, y=ys.T, success=success, message=message,
+        nfev=total_nfev, njev=0,
+    )
+
+
+def run_mujoco_contact(
+    params: RobotParams,
+    t_end: float = config.T_END,
+    n_frames: int = config.N_FRAMES,
+):
+    from mujoco_backend import run_mujoco
+
+    local_vertices = _link_shape_vertices_local(params)
+    step = start_step("Build MuJoCo model and compile cable forces")
+    cable_torque = make_cable_torque_numba(params)
+    zero = np.zeros(params.n)
+    _ = cable_torque(zero, zero, 0.0, 0.0)
+    finish_step("Build MuJoCo model and compile cable forces", step)
+
+    step = start_step(
+        f"Integrate rigid contact (MuJoCo implicitfast) "
+        f"max_dt={config.MUJOCO_TIMESTEP:g}"
+    )
+    sol = run_mujoco(
+        params, config, local_vertices, cable_torque,
+        tension_schedule_left, tension_schedule_right,
+        t_end, n_frames, config.MUJOCO_TIMESTEP,
+    )
+    finish_step(
+        "Integrate rigid contact (MuJoCo implicitfast)", step,
+        (
+            f"success={sol.success}, steps={sol.nfev}, frames={len(sol.t)}, "
+            f"max_contacts={sol.max_contacts}"
+        ),
+    )
+    return sol
+
+
 def run_numba_odeint(
     params: RobotParams,
     object_params: CylinderObjectParams | None = None,
     link_contact: LinkContactParams | None = None,
+    self_contact: SelfContactParams | None = None,
     t_end: float = config.T_END,
     n_frames: int = config.N_FRAMES,
     rtol: float = config.RTOL,
@@ -352,6 +662,7 @@ def run_numba_odeint(
         limit_smoothing=config.LIMIT_SMOOTHING_RAD,
         object_params=object_params,
         link_contact=link_contact,
+        self_contact=self_contact,
     )
     finish_step("Build Numba RHS", step)
 
@@ -401,6 +712,7 @@ def run_diffrax(
     params: RobotParams,
     object_params: CylinderObjectParams | None = None,
     link_contact: LinkContactParams | None = None,
+    self_contact: SelfContactParams | None = None,
     t_end: float = config.T_END,
     n_frames: int = config.N_FRAMES,
     rtol: float = config.RTOL,
@@ -419,6 +731,7 @@ def run_diffrax(
             params, tension_schedule_left, tension_schedule_right,
             limit_smoothing=config.LIMIT_SMOOTHING_RAD,
             include_coriolis=config.INCLUDE_CORIOLIS,
+            self_contact=self_contact,
         )
     else:
         rhs_fn = make_rhs_jax_contact(
@@ -427,6 +740,7 @@ def run_diffrax(
             tension_schedule_right,
             object_params,
             link_contact,
+            self_contact,
             limit_smoothing=config.LIMIT_SMOOTHING_RAD,
             include_coriolis=config.INCLUDE_CORIOLIS,
         )
@@ -482,6 +796,7 @@ def run_jax_fixed(
     params: RobotParams,
     object_params: CylinderObjectParams | None = None,
     link_contact: LinkContactParams | None = None,
+    self_contact: SelfContactParams | None = None,
     t_end: float = config.T_END,
     n_frames: int = config.N_FRAMES,
     max_dt: float = config.JAX_FIXED_DT,
@@ -496,6 +811,7 @@ def run_jax_fixed(
         tension_schedule_right,
         object_params,
         link_contact,
+        self_contact,
         limit_smoothing=config.LIMIT_SMOOTHING_RAD,
         include_coriolis=config.INCLUDE_CORIOLIS,
     )
@@ -555,6 +871,7 @@ def run_jax_fixed(
 
 def run_scipy(
     params: RobotParams,
+    self_contact: SelfContactParams | None = None,
     t_end: float = config.T_END,
     n_frames: int = config.N_FRAMES,
     method: str = 'Radau',
@@ -562,7 +879,9 @@ def run_scipy(
     atol: float = config.ATOL,
 ):
     step = start_step("Build JAX RHS and Jacobian")
-    rhs_raw, jac_raw = make_rhs(params, tension_schedule_left, tension_schedule_right)
+    rhs_raw, jac_raw = make_rhs(
+        params, tension_schedule_left, tension_schedule_right, self_contact=self_contact,
+    )
     finish_step("Build JAX RHS and Jacobian", step)
     n = params.n
     y0 = np.zeros(2 * n)
@@ -679,6 +998,35 @@ def _link_shape_vertices_world(
     x = ox + s * cphi - e * sphi
     y = oy + s * sphi + e * cphi
     return np.stack([x, y], axis=2)
+
+
+def validate_self_contact_trajectory(params, self_contact, sol):
+    """Reject solver output with material link-link penetration."""
+    if self_contact is None:
+        return 0.0
+    maximum = 0.0
+    maximum_time = float(sol.t[0])
+    maximum_pair = None
+    for frame_i, t in enumerate(sol.t):
+        penetration, pair = max_self_penetration_details_np(
+            sol.y[:params.n, frame_i], params, self_contact,
+        )
+        if penetration > maximum:
+            maximum = penetration
+            maximum_time = float(t)
+            maximum_pair = pair
+    tolerance = float(config.SELF_CONTACT_MAX_PENETRATION)
+    log(
+        f"Self-contact validation: max_penetration={1e3 * maximum:.3f}mm "
+        f"at t={maximum_time:.3f}s, pair={maximum_pair}, "
+        f"limit={1e3 * tolerance:.3f}mm"
+    )
+    if maximum > tolerance:
+        raise RuntimeError(
+            f"Self-contact invariant failed: {1e3 * maximum:.3f}mm penetration "
+            f"at t={maximum_time:.3f}s exceeds {1e3 * tolerance:.3f}mm"
+        )
+    return maximum
 
 
 def _build_figure(params: RobotParams, sol):
@@ -869,8 +1217,8 @@ if __name__ == '__main__':
     use_diffrax = '--diffrax' in sys.argv
     use_jax_fixed = '--jax-fixed' in sys.argv
     use_scipy_jax = '--scipy-jax' in sys.argv
-    use_static = '--static' in sys.argv
     use_numpy = '--numpy' in sys.argv
+    use_static = '--static' in sys.argv
     use_numba = (
         '--numba' in sys.argv
         or not any((use_static, use_jax_fixed, use_diffrax, use_scipy_jax, use_numpy))
@@ -886,7 +1234,10 @@ if __name__ == '__main__':
         'BDF' if '--bdf' in sys.argv else
         'Radau'
     )
-    explicit_solve_ivp_method = any(flag in sys.argv for flag in ('--rk45', '--lsoda', '--dop853', '--bdf'))
+    explicit_solve_ivp_method = any(
+        flag in sys.argv
+        for flag in ('--rk45', '--lsoda', '--dop853', '--bdf', '--radau')
+    )
 
     log("Tendon-driven chain simulation")
     log(f"Output: gif={'on' if save_gif else 'off'} | window={'on' if show_window else 'off'}")
@@ -895,6 +1246,7 @@ if __name__ == '__main__':
     params = params_from_config()
     object_params = object_params_from_config()
     link_contact = link_contact_from_config(params) if object_params is not None else None
+    self_contact = self_contact_from_config(params)
     link_lengths = np.asarray(params.L)
     link_masses = np.asarray(params.m)
     spring_stiffness = np.asarray(params.k_spring)
@@ -918,25 +1270,40 @@ if __name__ == '__main__':
             f"x0={object_params.initial_position}, v0={object_params.initial_velocity}, "
             f"table_mu={object_params.table_mu:.2f}, link_mu={config.LINK_OBJECT_FRICTION_COEFF:.2f}"
         )
+    if self_contact is not None:
+        log(
+            "Self-contact enabled: "
+            f"rigid_default=yes, legacy_k={self_contact.stiffness:.0f}N/m, "
+            f"mu={self_contact.friction_mu:.2f}, "
+            f"skip={self_contact.min_link_separation - 1} neighbor(s)"
+        )
 
     rtol = 1e-2 if fast else config.RTOL
     atol = 1e-4 if fast else config.ATOL
     if use_static:
         if object_params is not None:
             log("Object dynamics skipped in --static mode; use --numba or --numpy for contact.")
-        sol = run_static(params)
+        sol = run_static(params, self_contact=self_contact)
     elif use_jax_fixed:
         sol = run_jax_fixed(
             params,
             object_params=object_params,
             link_contact=link_contact,
+            self_contact=self_contact,
         )
     elif use_numba:
-        if explicit_solve_ivp_method:
+        # Adaptive finite-difference Jacobians can stall at SAT contact-axis
+        # switches. The default contact path runs the same RHS in one compiled,
+        # bounded-work RK4 loop. Explicit solver flags remain available for
+        # comparison and debugging.
+        if self_contact is not None and not explicit_solve_ivp_method:
+            sol = run_mujoco_contact(params)
+        elif explicit_solve_ivp_method:
             sol = run_numba(
                 params,
                 object_params=object_params,
                 link_contact=link_contact,
+                self_contact=self_contact,
                 method=method,
                 rtol=rtol,
                 atol=atol,
@@ -946,6 +1313,7 @@ if __name__ == '__main__':
                 params,
                 object_params=object_params,
                 link_contact=link_contact,
+                self_contact=self_contact,
                 rtol=rtol,
                 atol=atol,
             )
@@ -954,18 +1322,22 @@ if __name__ == '__main__':
             params,
             object_params=object_params,
             link_contact=link_contact,
+            self_contact=self_contact,
             rtol=rtol,
             atol=atol,
         )
     elif use_scipy_jax:
         if object_params is not None:
             log("Object dynamics skipped in --scipy-jax mode; use --numba or --numpy for contact.")
-        sol = run_scipy(params, method=method, rtol=rtol, atol=atol)
+        sol = run_scipy(
+            params, self_contact=self_contact, method=method, rtol=rtol, atol=atol,
+        )
     else:
         sol = run_numpy(
             params,
             object_params=object_params,
             link_contact=link_contact,
+            self_contact=self_contact,
             method=method,
             rtol=rtol,
             atol=atol,
@@ -979,5 +1351,6 @@ if __name__ == '__main__':
         log(f"ERROR: solver did not finish cleanly | {sol.message}")
         sys.exit(1)
 
+    validate_self_contact_trajectory(params, self_contact, sol)
     show_or_save(params, sol, save_gif=save_gif, show_window=show_window)
     finish_step("Total run", run_started)

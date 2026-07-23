@@ -6,3 +6,4 @@ scipy
 matplotlib
 pillow
 numba
+mujoco

@@ -87,6 +87,10 @@ INCLUDE_CORIOLIS = False
 # at theta = 0 (otherwise the cable-length gradient is singular at the rest pose).
 MOTOR_OFFSET = 0.03                                   # meters
 CABLE_LINK_FRICTION_COEFF = 0.10                      # cable/link guide capstan friction
+# Smooths the capstan direction switch around zero cable speed. Positive cable
+# length rate means pay-out toward the tip; negative means reel-in toward the
+# base. Smaller values approach sign(L_dot), but can make the ODE chatter.
+CABLE_FRICTION_VELOCITY_SCALE = 1e-3                  # m/s
 
 
 # ===== simulation horizon and output =====
@@ -111,6 +115,21 @@ FRICTION_SPEED_SMOOTHING = 1e-2                       # m/s
 CONTACT_STIFFNESS = 300.0                             # N/m penalty stiffness
 CONTACT_DAMPING = 0.25                                # N*s/m normal damping
 LINK_OBJECT_FRICTION_COEFF = 0.35                     # cylinder/link
+
+# Link-link self-contact. Directly connected neighbors are excluded because
+# they share a joint; every other convex link-polygon pair is collision-tested.
+SELF_CONTACT_ENABLED = True
+SELF_CONTACT_STIFFNESS = 3000.0                        # N/m penalty stiffness
+SELF_CONTACT_DAMPING = 1.0                             # N*s/m normal damping
+SELF_CONTACT_FRICTION_COEFF = 0.25
+SELF_CONTACT_SPEED_SMOOTHING = 1e-2                    # m/s
+SELF_CONTACT_AXIS_SMOOTHING = 5e-4                     # m, blend nearly tied SAT axes
+SELF_CONTACT_SUPPORT_SMOOTHING = 2e-4                  # m, blend support vertices
+SELF_CONTACT_MIN_LINK_SEPARATION = 2
+SELF_CONTACT_MAX_PENETRATION = 1e-3                    # m; reject output above this
+# Absolute equilibrium gate, about 6% of the default peak proximal cable torque
+# (5 N * 0.032 m). Tighten only after improving the nonsmooth contact solver.
+STATIC_MAX_TORQUE_RESIDUAL = 1e-2                      # N*m; reject unconverged poses
 
 
 # ===== solver settings =====
@@ -146,6 +165,16 @@ SMOOTH_ACTUATION = True
 
 # Maximum RK4 step used by the compiled JAX fixed-step preview path.
 JAX_FIXED_DT = 2e-3
+
+# Maximum step for the compiled Numba contact integrator. Unlike solve_ivp,
+# this path never stalls rebuilding numerical Jacobians at contact switches.
+# Production output should agree with a half-step run within the required
+# trajectory tolerance.
+NUMBA_CONTACT_DT = 5e-5
+NUMBA_CONTACT_PROJECTION_TOL = 2e-5                 # m
+NUMBA_CONTACT_PROJECTION_ITERS = 8
+NUMBA_IMPLICIT_SUBSTEPS_PER_FRAME = 8
+MUJOCO_TIMESTEP = 2e-4
 
 
 def _ramp(t, t0, t1, y0, y1):
