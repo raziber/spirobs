@@ -208,6 +208,9 @@ __marimo__/
 
 # --- SpiRob project-specific ---
 
+# Local camera calibration captures and results
+control/camera_calibration/
+
 # Python virtual environment
 .venv/
 

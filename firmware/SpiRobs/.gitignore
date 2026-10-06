@@ -4,7 +4,9 @@
 .vscode/launch.json
 .vscode/ipch
 include/WifiSecrets.h
+artifacts/*.log
 artifacts/spirobs-runs/
+tools/spirobs_agent/artifacts/spirobs-runs/
 tools/spirobs_agent/.venv/
 **/__pycache__/
 *.egg-info/
