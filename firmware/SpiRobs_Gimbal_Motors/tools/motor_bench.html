@@ -1,0 +1,594 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Dual motor torque</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      --ink: #e7eef0;
+      --muted: #93a4a8;
+      --line: #2c3c40;
+      --paper: #101618;
+      --card: #182226;
+      --raised: #1e2a2e;
+      --teal: #2fafa8;
+      --teal-deep: #9ee0db;
+      --sand: #243033;
+      --stop: #c4534d;
+      --ok: #3dbe7a;
+      --m2: #e0a15a;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      min-height: 100vh;
+      color: var(--ink);
+      background:
+        radial-gradient(900px 420px at 10% -10%, #1c2c30 0%, transparent 60%),
+        linear-gradient(180deg, #141c1f 0%, var(--paper) 100%);
+      font: 16px/1.45 "Segoe UI", sans-serif;
+    }
+    main { max-width: 1100px; margin: 0 auto; padding: 28px 22px 48px; }
+    header { display: flex; justify-content: space-between; gap: 18px; align-items: flex-end; flex-wrap: wrap; }
+    .eyebrow { margin: 0 0 4px; letter-spacing: 0.14em; text-transform: uppercase; font-size: 12px; color: var(--teal); font-weight: 700; }
+    h1 { margin: 0; font-size: 40px; letter-spacing: -0.04em; }
+    h2 { margin: 0; font-size: 22px; letter-spacing: -0.03em; }
+    .lede { max-width: 68ch; color: var(--muted); margin: 12px 0 0; }
+    .connect { display: flex; align-items: center; gap: 10px; }
+    .pill { display: inline-flex; align-items: center; gap: 8px; padding: 8px 12px; border-radius: 999px; background: var(--raised); border: 1px solid var(--line); font-weight: 650; }
+    .dot { width: 9px; height: 9px; border-radius: 50%; background: #6d7e82; }
+    .connected .dot { background: var(--ok); box-shadow: 0 0 0 4px #3dbe7a33; }
+    button { border: 0; border-radius: 10px; padding: 11px 14px; background: var(--teal); color: #062124; font: 650 14px/1 "Segoe UI", sans-serif; cursor: pointer; }
+    button.secondary { background: var(--raised); color: var(--teal-deep); border: 1px solid var(--line); }
+    button.stop { background: var(--stop); color: #fff; }
+    button.power.off { background: var(--raised); color: var(--ink); border: 1px solid var(--line); }
+    button.power.on { background: var(--ok); color: #062114; }
+    button:disabled { opacity: 0.45; cursor: not-allowed; }
+    .facts { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; margin-top: 18px; }
+    .fact { background: var(--raised); border: 1px solid var(--line); border-radius: 14px; padding: 12px 14px; }
+    .fact b { display: block; margin-top: 2px; font-size: 18px; }
+    .motors { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; margin-top: 16px; }
+    .card { background: var(--card); border: 1px solid var(--line); border-radius: 18px; padding: 20px; box-shadow: 0 10px 30px #00000040; }
+    .card-head { display: flex; justify-content: space-between; gap: 12px; align-items: flex-start; }
+    .dir { margin: 4px 0 0; color: var(--muted); }
+    .dir-switch { display: flex; gap: 6px; margin-top: 8px; }
+    .dir-switch button { min-width: 46px; padding: 8px 12px; background: var(--raised); color: var(--teal-deep); border: 1px solid var(--line); }
+    .dir-switch button.selected { background: var(--teal); color: #062124; border-color: var(--teal); }
+    .readout { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; margin-top: 14px; }
+    .volts { font-size: 56px; letter-spacing: -0.05em; font-weight: 720; line-height: 0.95; }
+    .volts span { font-size: 18px; letter-spacing: 0; color: var(--muted); font-weight: 650; margin-left: 4px; }
+    .setpoint { color: var(--muted); font-size: 13px; margin: 4px 0 0; }
+    .slider-row { display: grid; grid-template-columns: 1fr 88px; gap: 10px; align-items: center; }
+    input[type="range"] {
+      -webkit-appearance: none; appearance: none; width: 100%; height: 28px; margin: 14px 0 4px;
+      background: transparent; cursor: pointer;
+    }
+    input[type="range"]:disabled { cursor: not-allowed; }
+    input[type="range"]::-webkit-slider-runnable-track { height: 10px; border-radius: 999px; background: linear-gradient(90deg, #2c3c40, var(--teal)); }
+    input[type="range"]::-webkit-slider-thumb { -webkit-appearance: none; width: 28px; height: 28px; margin-top: -9px; border-radius: 50%; background: #e7eef0; border: 2px solid var(--teal-deep); box-shadow: 0 2px 8px #00000055; }
+    input[type="number"] { width: 100%; padding: 8px 10px; border-radius: 10px; border: 1px solid var(--line); background: var(--paper); color: var(--ink); font: 650 16px/1 "Segoe UI", sans-serif; }
+    .scale { display: flex; justify-content: space-between; color: var(--muted); font-size: 12px; }
+    .metrics { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 8px; margin-top: 16px; }
+    .metric { background: var(--sand); border-radius: 12px; padding: 10px 12px; min-width: 0; }
+    .metric b { display: block; font-size: 16px; margin-top: 2px; overflow-wrap: anywhere; }
+    .label { color: var(--muted); font-size: 12px; font-weight: 700; letter-spacing: 0.04em; text-transform: uppercase; }
+    .chart-card { margin-top: 16px; }
+    canvas { width: 100%; height: 180px; display: block; margin-top: 8px; }
+    .legend { display: flex; gap: 16px; color: var(--muted); font-size: 13px; margin-top: 8px; }
+    .swatch { display: inline-block; width: 12px; height: 12px; border-radius: 3px; margin-right: 6px; vertical-align: -1px; }
+    .actions { display: flex; gap: 10px; flex-wrap: wrap; margin-top: 16px; }
+    details { margin-top: 18px; }
+    summary { cursor: pointer; color: var(--muted); font-weight: 650; }
+    .log { margin-top: 10px; max-height: 220px; overflow: auto; padding: 12px; border-radius: 12px; background: #0b1012; color: #c9e6d8; border: 1px solid var(--line); font: 12px/1.5 Consolas, monospace; white-space: pre-wrap; }
+    @media (max-width: 800px) {
+      h1 { font-size: 32px; }
+      .facts, .motors, .metrics { grid-template-columns: 1fr 1fr; }
+      .volts { font-size: 44px; }
+    }
+  </style>
+</head>
+<body>
+<main>
+  <header>
+    <div>
+      <p class="eyebrow">Constant torque</p>
+      <h1>Two motors</h1>
+    </div>
+    <div class="connect">
+      <div id="connection" class="pill"><span class="dot"></span><span id="connectionText">Disconnected</span></div>
+      <button id="connectButton">Connect</button>
+      <button id="disconnectButton" class="secondary" disabled>Disconnect</button>
+    </div>
+  </header>
+  <p class="lede">Each motor has its own direction. <b>+</b> and <b>−</b> choose the shaft direction, and the slider sets how hard it pulls. Nothing moves until you turn a motor on. <b>Stop both</b> and <b>Disconnect</b> disable the drivers.</p>
+
+  <section class="facts">
+    <div class="fact"><span class="label">Mode</span><b id="modeFact">Idle</b></div>
+    <div class="fact"><span class="label">Supply</span><b id="supplyFact">—</b></div>
+    <div class="fact"><span class="label">Torque cap</span><b id="capFact">12 V</b></div>
+    <div class="fact"><span class="label">Pole pairs</span><b id="poleFact">—</b></div>
+  </section>
+
+  <section class="motors">
+    <article class="card">
+      <div class="card-head">
+        <div>
+          <h2>Motor 1</h2>
+          <div class="dir-switch" role="group" aria-label="Motor 1 direction">
+            <button id="m1Pos" class="selected" type="button">+</button>
+            <button id="m1Neg" type="button">−</button>
+          </div>
+        </div>
+        <button id="m1Power" class="power off" disabled>Off</button>
+      </div>
+      <div class="readout"><div class="volts" id="m1Volts">0.00<span>V</span></div><div class="label">Command</div></div>
+      <p class="setpoint" id="m1Setpoint">Setpoint 0.60 V while off</p>
+      <div class="slider-row">
+        <input id="m1Slider" type="range" min="0" max="12" step="0.05" value="0.6" disabled aria-label="Motor 1 torque voltage">
+        <input id="m1Number" type="number" min="0" max="12" step="0.05" value="0.60" disabled aria-label="Motor 1 torque voltage number">
+      </div>
+      <div class="scale"><span>0 V</span><span>6 V</span><span>12 V</span></div>
+      <div class="metrics">
+        <div class="metric"><span class="label">Driver</span><b id="m1Driver">Off</b></div>
+        <div class="metric"><span class="label">Q voltage</span><b id="m1Uq">—</b></div>
+        <div class="metric"><span class="label">Shaft speed</span><b id="m1Speed">—</b></div>
+        <div class="metric"><span class="label">Angle</span><b id="m1Angle">—</b></div>
+        <div class="metric"><span class="label">Mechanical</span><b id="m1Mech">—</b></div>
+        <div class="metric"><span class="label">Encoder rate</span><b id="m1Rate">—</b></div>
+      </div>
+    </article>
+    <article class="card">
+      <div class="card-head">
+        <div>
+          <h2>Motor 2</h2>
+          <div class="dir-switch" role="group" aria-label="Motor 2 direction">
+            <button id="m2Pos" type="button">+</button>
+            <button id="m2Neg" class="selected" type="button">−</button>
+          </div>
+        </div>
+        <button id="m2Power" class="power off" disabled>Off</button>
+      </div>
+      <div class="readout"><div class="volts" id="m2Volts">0.00<span>V</span></div><div class="label">Command</div></div>
+      <p class="setpoint" id="m2Setpoint">Setpoint 0.60 V while off</p>
+      <div class="slider-row">
+        <input id="m2Slider" type="range" min="0" max="12" step="0.05" value="0.6" disabled aria-label="Motor 2 torque voltage">
+        <input id="m2Number" type="number" min="0" max="12" step="0.05" value="0.60" disabled aria-label="Motor 2 torque voltage number">
+      </div>
+      <div class="scale"><span>0 V</span><span>6 V</span><span>12 V</span></div>
+      <div class="metrics">
+        <div class="metric"><span class="label">Driver</span><b id="m2Driver">Off</b></div>
+        <div class="metric"><span class="label">Q voltage</span><b id="m2Uq">—</b></div>
+        <div class="metric"><span class="label">Shaft speed</span><b id="m2Speed">—</b></div>
+        <div class="metric"><span class="label">Angle</span><b id="m2Angle">—</b></div>
+        <div class="metric"><span class="label">Mechanical</span><b id="m2Mech">—</b></div>
+        <div class="metric"><span class="label">Encoder rate</span><b id="m2Rate">—</b></div>
+      </div>
+    </article>
+  </section>
+
+  <section class="card chart-card">
+    <h2>Shaft speed</h2>
+    <canvas id="speedChart" width="1040" height="180"></canvas>
+    <div class="legend"><span><i class="swatch" style="background:#2fafa8"></i>Motor 1</span><span><i class="swatch" style="background:#e0a15a"></i>Motor 2</span><span id="chartWindow">Last 20 s</span></div>
+  </section>
+
+  <div class="actions">
+    <button id="runButton" disabled>Run both</button>
+    <button id="holdButton" class="secondary" disabled>Both at 0.60 V</button>
+    <button id="stopButton" class="stop" disabled>Stop both</button>
+  </div>
+  <p class="lede" id="statusLine">Connect, pick a direction on each motor, then turn it on. The setpoint is kept while a driver is off.</p>
+
+  <details open>
+    <summary>Serial log</summary>
+    <div id="log" class="log"></div>
+  </details>
+</main>
+<script>
+(() => {
+  const MAX_V = 12;
+  const WINDOW_MS = 20000;
+  const $ = id => document.getElementById(id);
+  let port = null, reader = null, writer = null, lineBuffer = '';
+  let readableClosed = null, writableClosed = null;
+  let writeChain = Promise.resolve();
+  const lineWaiters = [];
+  let syncing = false;
+  let torqueLive = false;
+  const history = { 1: [], 2: [] };
+  const motor = {
+    1: { on: false, setpoint: 0.6, command: 0, sign: 1, signHoldUntil: 0 },
+    2: { on: false, setpoint: 0.6, command: 0, sign: -1, signHoldUntil: 0 },
+  };
+  const sliders = { 1: $('m1Slider'), 2: $('m2Slider') };
+  const numbers = { 1: $('m1Number'), 2: $('m2Number') };
+  const sendTimers = {};
+
+  function clampVolts(value) {
+    const number = Number(value);
+    if (!Number.isFinite(number)) return 0;
+    return Math.min(MAX_V, Math.max(0, number));
+  }
+  function commandVolts(axis) {
+    return motor[axis].sign * motor[axis].setpoint;
+  }
+  function paintDirection(axis) {
+    const positive = motor[axis].sign > 0;
+    $(axis === 1 ? 'm1Pos' : 'm2Pos').classList.toggle('selected', positive);
+    $(axis === 1 ? 'm1Neg' : 'm2Neg').classList.toggle('selected', !positive);
+  }
+  function paintCommand(axis) {
+    const state = motor[axis];
+    const shown = state.on ? state.command : 0;
+    const node = $(axis === 1 ? 'm1Volts' : 'm2Volts');
+    node.firstChild.textContent = shown.toFixed(2);
+    $(axis === 1 ? 'm1Driver' : 'm2Driver').textContent = state.on ? 'On' : 'Off';
+    $(axis === 1 ? 'm1Setpoint' : 'm2Setpoint').textContent =
+      `Setpoint ${commandVolts(axis).toFixed(2)} V${state.on ? '' : ' while off'}`;
+    paintDirection(axis);
+    const power = $(axis === 1 ? 'm1Power' : 'm2Power');
+    power.textContent = state.on ? 'On' : 'Off';
+    power.classList.toggle('on', state.on);
+    power.classList.toggle('off', !state.on);
+  }
+  function setSetpoint(axis, magnitude, fromUser) {
+    const volts = clampVolts(magnitude);
+    motor[axis].setpoint = volts;
+    if (!fromUser) {
+      syncing = true;
+      sliders[axis].value = String(volts);
+      numbers[axis].value = volts.toFixed(2);
+      syncing = false;
+    } else if (document.activeElement !== numbers[axis]) {
+      numbers[axis].value = volts.toFixed(2);
+    }
+    if (document.activeElement !== sliders[axis]) sliders[axis].value = String(volts);
+    paintCommand(axis);
+  }
+  function applyTelemetry(axis, on, command, speed, uq, angle) {
+    const state = motor[axis];
+    state.on = on;
+    state.command = command;
+    const editing = document.activeElement === sliders[axis] || document.activeElement === numbers[axis];
+    if (on && command !== 0 && Date.now() > state.signHoldUntil) state.sign = command < 0 ? -1 : 1;
+    if (on && !editing) setSetpoint(axis, Math.abs(command), false);
+    else paintCommand(axis);
+    $(axis === 1 ? 'm1Speed' : 'm2Speed').textContent = `${speed.toFixed(2)} rad/s`;
+    if (uq !== null) $(axis === 1 ? 'm1Uq' : 'm2Uq').textContent = `${uq.toFixed(2)} V`;
+    if (angle !== null) $(axis === 1 ? 'm1Angle' : 'm2Angle').textContent = `${angle.toFixed(1)}°`;
+    history[axis].push({ t: Date.now(), v: speed });
+    const cutoff = Date.now() - WINDOW_MS;
+    while (history[axis].length && history[axis][0].t < cutoff) history[axis].shift();
+    drawChart();
+  }
+  function drawChart() {
+    const canvas = $('speedChart');
+    const ctx = canvas.getContext('2d');
+    const width = canvas.width;
+    const height = canvas.height;
+    ctx.clearRect(0, 0, width, height);
+    ctx.strokeStyle = '#2c3c40';
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(0, height / 2);
+    ctx.lineTo(width, height / 2);
+    ctx.stroke();
+    const now = Date.now();
+    let peak = 0.5;
+    for (const axis of [1, 2]) {
+      for (const sample of history[axis]) peak = Math.max(peak, Math.abs(sample.v));
+    }
+    for (const [axis, color] of [[1, '#2fafa8'], [2, '#e0a15a']]) {
+      const samples = history[axis];
+      if (!samples.length) continue;
+      ctx.strokeStyle = color;
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      samples.forEach((sample, index) => {
+        const x = width * (1 - (now - sample.t) / WINDOW_MS);
+        const y = height / 2 - (sample.v / peak) * (height / 2 - 8);
+        if (index === 0) ctx.moveTo(x, y);
+        else ctx.lineTo(x, y);
+      });
+      ctx.stroke();
+    }
+  }
+  function setConnected(text, on) {
+    $('connectionText').textContent = text;
+    $('connection').classList.toggle('connected', on);
+    $('connectButton').disabled = on;
+    for (const id of ['disconnectButton', 'm1Slider', 'm2Slider', 'm1Number', 'm2Number', 'm1Power', 'm2Power', 'runButton', 'holdButton', 'stopButton']) {
+      $(id).disabled = !on;
+    }
+  }
+  function log(line) {
+    const box = $('log');
+    const row = document.createElement('div');
+    row.textContent = `${new Date().toLocaleTimeString()}  ${line}`;
+    box.appendChild(row);
+    box.scrollTop = box.scrollHeight;
+    if (box.childElementCount > 400) box.firstChild.remove();
+    parseLine(line);
+  }
+  function waitForLine(fragment, timeoutMs) {
+    return new Promise(resolve => {
+      const waiter = line => {
+        if (!line.includes(fragment)) return false;
+        clearTimeout(timer);
+        resolve(true);
+        return true;
+      };
+      const timer = setTimeout(() => {
+        const index = lineWaiters.indexOf(waiter);
+        if (index >= 0) lineWaiters.splice(index, 1);
+        resolve(false);
+      }, timeoutMs);
+      lineWaiters.push(waiter);
+    });
+  }
+  function takeStatus(match, rich) {
+    const read = offset => Number(match[offset]);
+    applyTelemetry(1, rich ? match[1] === '1' : Math.abs(read(1)) > 0.001, read(rich ? 2 : 1), read(rich ? 3 : 2), rich ? read(4) : null, rich ? read(5) : null);
+    const second = rich ? 6 : 3;
+    applyTelemetry(2, rich ? match[6] === '1' : Math.abs(read(second)) > 0.001, read(second + (rich ? 1 : 0)), read(second + (rich ? 2 : 1)), rich ? read(9) : null, rich ? read(10) : null);
+    $('modeFact').textContent = 'Constant torque';
+    const editing = [sliders[1], sliders[2], numbers[1], numbers[2]].includes(document.activeElement);
+    if (!editing) {
+      $('statusLine').textContent = motor[1].on || motor[2].on
+        ? 'Torque mode is active. Use + and − on a running motor to reverse it.'
+        : 'Both drivers are off. Pick a direction, then turn a motor on.';
+    }
+  }
+  function parseLine(line) {
+    for (let i = lineWaiters.length - 1; i >= 0; i -= 1) {
+      if (lineWaiters[i](line)) lineWaiters.splice(i, 1);
+    }
+    const rich = line.match(/M1 on=(\d) torque=([-+\d.]+) V speed=([-+\d.]+) rad\/s Uq=([-+\d.]+) angle=([-+\d.]+); M2 on=(\d) torque=([-+\d.]+) V speed=([-+\d.]+) rad\/s Uq=([-+\d.]+) angle=([-+\d.]+)/);
+    if (rich) { takeStatus(rich, true); }
+    const basic = !rich && line.match(/M1 torque=([-+\d.]+) V speed=([-+\d.]+) rad\/s; M2 torque=([-+\d.]+) V speed=([-+\d.]+) rad\/s/);
+    if (basic) takeStatus(basic, false);
+    const one = line.match(/Motor ([12]) torque target: ([-+\d.]+) V/);
+    if (one) {
+      const axis = Number(one[1]);
+      motor[axis].on = true;
+      motor[axis].command = Number(one[2]);
+      if (motor[axis].command !== 0 && Date.now() > motor[axis].signHoldUntil) {
+        motor[axis].sign = motor[axis].command < 0 ? -1 : 1;
+      }
+      setSetpoint(axis, Math.abs(motor[axis].command), false);
+      $('modeFact').textContent = 'Constant torque';
+    }
+    const stoppedOne = line.match(/^Motor ([12]) stopped/);
+    if (stoppedOne) {
+      const axis = Number(stoppedOne[1]);
+      motor[axis].on = false;
+      motor[axis].command = 0;
+      paintCommand(axis);
+      $(axis === 1 ? 'm1Speed' : 'm2Speed').textContent = '0.00 rad/s';
+      $(axis === 1 ? 'm1Uq' : 'm2Uq').textContent = '0.00 V';
+    }
+    const supply = line.match(/Supply ([\d.]+) V;.*torque-mode cap ([\d.]+) V; pole pairs (\d+)/);
+    if (supply) {
+      $('supplyFact').textContent = `${Number(supply[1]).toFixed(1)} V`;
+      $('capFact').textContent = `${Number(supply[2]).toFixed(1)} V`;
+      $('poleFact').textContent = supply[3];
+    }
+    const foc = line.match(/FOC ready\. pole pairs (\d+), sensor direction (\w+)/);
+    if (foc) $('poleFact').textContent = `${foc[1]} · ${foc[2]}`;
+    if (line.startsWith('Torque mode:')) {
+      $('modeFact').textContent = 'Constant torque';
+      $('statusLine').textContent = line;
+    }
+    if (line.startsWith('Torque mode:') || line.includes('torque target:') || line.includes('torque=')) torqueLive = true;
+    if (line.includes('Enter dual torque mode')) {
+      torqueLive = false;
+      $('statusLine').textContent = line;
+    }
+    if (line.startsWith('ERROR:') || line.startsWith('Invalid') || line.includes('failed') || line.includes('not ready')) {
+      $('statusLine').textContent = line;
+    }
+    if (line.startsWith('Both motors stopped')) {
+      torqueLive = false;
+      for (const axis of [1, 2]) {
+        motor[axis].on = false;
+        motor[axis].command = 0;
+        paintCommand(axis);
+      }
+      $('modeFact').textContent = 'Drivers off';
+      $('statusLine').textContent = 'Both drivers are off.';
+    }
+    const angle = line.match(/^>encoder([12])_deg:([-+\d.]+)/);
+    if (angle) $(angle[1] === '1' ? 'm1Mech' : 'm2Mech').textContent = `${Number(angle[2]).toFixed(1)}°`;
+    const rate = line.match(/^>encoder([12])_velocity_rad_s:([-+\d.]+)/);
+    if (rate) $(rate[1] === '1' ? 'm1Rate' : 'm2Rate').textContent = `${Number(rate[2]).toFixed(2)} rad/s`;
+  }
+  function send(command) {
+    writeChain = writeChain.then(async () => {
+      if (!writer) return;
+      await writer.write(command);
+    }).catch(error => {
+      log(`Send failed: ${error.message}`);
+      $('statusLine').textContent = `Command was not sent: ${error.message}`;
+    });
+    return writeChain;
+  }
+  function formatCommand(axis) {
+    return motor[axis].on ? `M${axis}=${commandVolts(axis).toFixed(2)}` : `M${axis}X`;
+  }
+  function applyAxes(axes, enterTorque) {
+    const holdUntil = Date.now() + 4000;
+    motor[1].signHoldUntil = holdUntil;
+    motor[2].signHoldUntil = holdUntil;
+    // Entering torque mode again is required after a motor is switched off.
+    // Otherwise the sketch treats the voltage number as a speed in rad/s.
+    if (enterTorque || !torqueLive) {
+      torqueLive = true;
+      send('t\n');
+      send(`${formatCommand(1)}\n`);
+      send(`${formatCommand(2)}\n`);
+      return;
+    }
+    for (const axis of axes) send(`${formatCommand(axis)}\n`);
+  }
+  function queueTension(axis) {
+    if (!motor[axis].on) return;
+    clearTimeout(sendTimers[axis]);
+    sendTimers[axis] = setTimeout(() => applyAxes([axis]), 40);
+  }
+  function setSign(axis, sign) {
+    motor[axis].sign = sign;
+    if (motor[axis].on) motor[axis].command = commandVolts(axis);
+    paintCommand(axis);
+    if (motor[axis].on) {
+      $('statusLine').textContent = `Motor ${axis} set to ${commandVolts(axis).toFixed(2)} V. Alignment can take a couple of seconds the first time.`;
+      applyAxes([axis]);
+    }
+  }
+  function setPower(axis, on) {
+    motor[axis].on = on;
+    if (!on) motor[axis].command = 0;
+    else motor[axis].command = commandVolts(axis);
+    paintCommand(axis);
+    if (on) {
+      $('statusLine').textContent = `Turning motor ${axis} on at ${commandVolts(axis).toFixed(2)} V in torque mode.`;
+      applyAxes([axis], true);
+    } else {
+      $('statusLine').textContent = `Turning motor ${axis} off.`;
+      send(`M${axis}X\n`);
+    }
+  }
+  async function connect() {
+    if (!('serial' in navigator)) {
+      $('statusLine').textContent = 'Open this page in Chrome or Edge. Web Serial is unavailable here.';
+      return;
+    }
+    try {
+      port = await navigator.serial.requestPort();
+      await port.open({ baudRate: 115200 });
+      const decoder = new TextDecoderStream();
+      readableClosed = port.readable.pipeTo(decoder.writable);
+      reader = decoder.readable.getReader();
+      const encoder = new TextEncoderStream();
+      writableClosed = encoder.readable.pipeTo(port.writable);
+      writer = encoder.writable.getWriter();
+      lineBuffer = '';
+      writeChain = Promise.resolve();
+      torqueLive = false;
+      setConnected('Connected', true);
+      $('statusLine').textContent = 'Connected. Drivers stay off until you turn a motor on.';
+      $('modeFact').textContent = 'Connected';
+      readLoop();
+    } catch (error) {
+      port = null;
+      if (error.name !== 'NotFoundError') $('statusLine').textContent = error.message || 'Connection cancelled.';
+    }
+  }
+  async function readLoop() {
+    const active = port;
+    try {
+      while (true) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        lineBuffer += value;
+        const parts = lineBuffer.split(/\r?\n/);
+        lineBuffer = parts.pop() || '';
+        for (const line of parts) if (line.trim()) log(line.trim());
+      }
+    } catch (error) { if (active) log(`Serial read error: ${error.message}`); }
+  }
+  async function disconnect(stopFirst) {
+    const closing = port;
+    if (!closing) return;
+    if (stopFirst && writer) {
+      $('statusLine').textContent = 'Turning both drivers off before disconnect.';
+      const pending = waitForLine('Both motors stopped', 1200);
+      try { await send('x\n'); } catch (error) { log(`Stop before close failed: ${error.message}`); }
+      const stopped = await pending;
+      if (!stopped) log('No stop confirmation before the port closed.');
+    }
+    try {
+      if (reader) {
+        await reader.cancel();
+        reader = null;
+      }
+      if (readableClosed) await readableClosed.catch(() => {});
+      readableClosed = null;
+      if (writer) {
+        await writer.close();
+        writer = null;
+      }
+      if (writableClosed) await writableClosed.catch(() => {});
+      writableClosed = null;
+      await closing.close();
+      $('statusLine').textContent = 'Serial port released.';
+    } catch (error) {
+      log(`Close: ${error.message}`);
+      $('statusLine').textContent = 'The port did not release. Close this browser tab, then upload.';
+    }
+    port = null;
+    setConnected('Disconnected', false);
+  }
+
+  window.addEventListener('pagehide', () => { if (port) disconnect(true); });
+  $('connectButton').addEventListener('click', connect);
+  $('disconnectButton').addEventListener('click', () => disconnect(true));
+  $('stopButton').addEventListener('click', async () => {
+    $('statusLine').textContent = 'Stopping both motors.';
+    const pending = waitForLine('Both motors stopped', 1200);
+    await send('x\n');
+    const stopped = await pending;
+    for (const axis of [1, 2]) {
+      motor[axis].on = false;
+      motor[axis].command = 0;
+      paintCommand(axis);
+    }
+    torqueLive = false;
+    $('statusLine').textContent = stopped
+      ? 'Both drivers are off.'
+      : 'Stop was sent, but the board did not confirm. Press Stop both again.';
+  });
+  $('runButton').addEventListener('click', () => {
+    $('statusLine').textContent = 'Starting both motors. The first start aligns the sensors and can take a couple of seconds.';
+    $('modeFact').textContent = 'Constant torque';
+    for (const axis of [1, 2]) {
+      motor[axis].on = true;
+      motor[axis].command = commandVolts(axis);
+      paintCommand(axis);
+    }
+    applyAxes([1, 2], true);
+  });
+  $('holdButton').addEventListener('click', () => {
+    $('modeFact').textContent = 'Constant torque';
+    $('statusLine').textContent = 'Both motors on at 0.60 V, using the direction selected on each card.';
+    for (const axis of [1, 2]) {
+      setSetpoint(axis, 0.6, false);
+      motor[axis].on = true;
+      motor[axis].command = commandVolts(axis);
+      paintCommand(axis);
+    }
+    applyAxes([1, 2], true);
+  });
+  for (const axis of [1, 2]) {
+    $(axis === 1 ? 'm1Pos' : 'm2Pos').addEventListener('click', () => setSign(axis, 1));
+    $(axis === 1 ? 'm1Neg' : 'm2Neg').addEventListener('click', () => setSign(axis, -1));
+    $(axis === 1 ? 'm1Power' : 'm2Power').addEventListener('click', () => setPower(axis, !motor[axis].on));
+    sliders[axis].addEventListener('input', () => {
+      if (syncing) return;
+      setSetpoint(axis, sliders[axis].value, true);
+      numbers[axis].value = motor[axis].setpoint.toFixed(2);
+      queueTension(axis);
+    });
+    numbers[axis].addEventListener('change', () => {
+      if (syncing) return;
+      setSetpoint(axis, numbers[axis].value, true);
+      queueTension(axis);
+    });
+  }
+  for (const axis of [1, 2]) paintCommand(axis);
+  drawChart();
+})();
+</script>
+</body>
+</html>
