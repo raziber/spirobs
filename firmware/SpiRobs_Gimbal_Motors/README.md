@@ -20,7 +20,9 @@ Web Serial only works on localhost or HTTPS. From this directory:
 py -m http.server 8765
 ```
 
-Open `http://127.0.0.1:8765/tools/motor_bench.html` in Chrome or Edge. Connect to the ESP32, then use **+** or **−** on each card to choose that shaft's direction and **Run both** to start constant-torque mode at those signs. Each card also turns that driver on or off and sets its torque voltage from 0 to 12 V. The page shows command voltage, q-axis voltage, shaft speed, unwrapped angle, mechanical angle, and encoder rate. **Stop both** and **Disconnect** disable the drivers. Upload this sketch first with `pio run -e esp32-s3-devkitc-1 -t upload --upload-port COM7` so the on/off and q-axis fields are present.
+The quad bench targets the ESP32-WROOM-32 terminal board, the TCA9548A, and four Minis. Upload that firmware with `pio run -e esp32-quad -t upload --upload-port COM7`. Do not upload `esp32-s3-devkitc-1` onto this board: that sketch drives the S3 camera pins, including flash pins on the WROOM-32.
+
+Open `http://127.0.0.1:8765/tools/motor_bench.html` in Chrome or Edge. Connect to the ESP32. Each side is a mechanical pair: **1 motor** drives the first motor of that side and forces the other driver into coast, **2 motors** enables both. **+** and **−** set that shaft's direction. Turn a motor on to apply its voltage, or use **Run active motors**. **Coast all** and **Disconnect** disable every driver. The page shows command voltage, q-axis voltage, shaft speed, unwrapped angle, mechanical angle, and encoder rate.
 
 ### Automatic pull pattern
 
