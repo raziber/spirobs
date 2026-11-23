@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Four motor pairs</title>
+  <title>Four motors</title>
   <style>
     :root {
       color-scheme: dark;
@@ -51,6 +51,7 @@
     .side { background: #121a1d; border: 1px solid var(--line); border-radius: 20px; padding: 14px; }
     .side-head { display: flex; justify-content: space-between; gap: 12px; align-items: center; margin-bottom: 12px; }
     .count { display: flex; gap: 6px; }
+    .count button { padding: 8px 10px; }
     .count button.selected { background: var(--teal); color: #062124; border-color: var(--teal); }
     .card { background: var(--card); border: 1px solid var(--line); border-radius: 18px; padding: 16px; margin-top: 10px; }
     .card.coasting { opacity: 0.72; }
@@ -62,6 +63,7 @@
     .volts { font-size: 42px; letter-spacing: -0.05em; font-weight: 720; line-height: 0.95; }
     .volts span { font-size: 16px; letter-spacing: 0; color: var(--muted); font-weight: 650; margin-left: 4px; }
     .setpoint { color: var(--muted); font-size: 13px; margin: 4px 0 0; }
+    button.nudge { width: 100%; margin-top: 10px; }
     .slider-row { display: grid; grid-template-columns: 1fr 88px; gap: 10px; align-items: center; }
     input[type="range"] {
       -webkit-appearance: none; appearance: none; width: 100%; height: 28px; margin: 10px 0 4px;
@@ -103,7 +105,7 @@
       <button id="disconnectButton" class="secondary" disabled>Disconnect</button>
     </div>
   </header>
-  <p class="lede">Left is motors 1 and 2. Right is motors 3 and 4. Choose 1 or 2 motors on a side. With 1, the first motor of that side drives and the other driver is in coast. <b>+</b> and <b>−</b> set each shaft's direction. Nothing moves until that motor is turned on.</p>
+  <p class="lede">Each card is a corner. On a side, choose the top motor, the bottom motor, or both. The one you leave out coasts. <b>+</b> and <b>−</b> set that shaft's direction. <b>Move 20°</b> turns that corner a short way and then coasts it. Nothing else moves until that motor is turned on.</p>
   <section id="sides" class="sides"></section>
   <section class="chart-card">
     <h2>Shaft speed</h2>
@@ -125,8 +127,9 @@
   const MAX_V = 12;
   const WINDOW_MS = 20000;
   const COLORS = { 1: '#2fafa8', 2: '#e0a15a', 3: '#7aa2f7', 4: '#e07a9a' };
+  const PLACE = { 1: 'Bottom left', 2: 'Top left', 3: 'Top right', 4: 'Bottom right' };
   const SIDES = [
-    { id: 'L', name: 'Left pair', axes: [1, 2] },
+    { id: 'L', name: 'Left pair', axes: [2, 1] },
     { id: 'R', name: 'Right pair', axes: [3, 4] },
   ];
   const $ = id => document.getElementById(id);
@@ -136,7 +139,7 @@
   const lineWaiters = [];
   let syncing = false;
   let torqueLive = false;
-  const sideCount = { L: 1, R: 1 };
+  const sideMode = { L: 1, R: 3 };
   const history = { 1: [], 2: [], 3: [], 4: [] };
   const motor = {};
   for (let axis = 1; axis <= 4; axis += 1) {
@@ -150,9 +153,10 @@
     block.innerHTML = `
       <div class="side-head">
         <h2>${side.name}</h2>
-        <div class="count" role="group" aria-label="${side.name} motor count">
-          <button type="button" class="secondary" data-side="${side.id}" data-count="1">1 motor</button>
-          <button type="button" class="secondary" data-side="${side.id}" data-count="2">2 motors</button>
+        <div class="count" role="group" aria-label="${side.name} active motors">
+          <button type="button" class="secondary" data-side="${side.id}" data-pick="${side.axes[0]}">Top</button>
+          <button type="button" class="secondary" data-side="${side.id}" data-pick="${side.axes[1]}">Bottom</button>
+          <button type="button" class="secondary" data-side="${side.id}" data-pick="both">Both</button>
         </div>
       </div>
       <div data-cards="${side.id}"></div>`;
@@ -164,8 +168,8 @@
       card.innerHTML = `
         <div class="card-head">
           <div>
-            <h3>Motor ${axis}</h3>
-            <div class="dir-switch" role="group" aria-label="Motor ${axis} direction">
+            <h3>${PLACE[axis]}</h3>
+            <div class="dir-switch" role="group" aria-label="${PLACE[axis]} direction">
               <button id="m${axis}Pos" type="button">+</button>
               <button id="m${axis}Neg" type="button">−</button>
             </div>
@@ -175,10 +179,11 @@
         <div class="readout"><div class="volts" id="m${axis}Volts">0.00<span>V</span></div><div class="label">Command</div></div>
         <p class="setpoint" id="m${axis}Setpoint">Setpoint 0.60 V while off</p>
         <div class="slider-row">
-          <input id="m${axis}Slider" type="range" min="0" max="12" step="0.05" value="0.6" disabled aria-label="Motor ${axis} torque voltage">
-          <input id="m${axis}Number" type="number" min="0" max="12" step="0.05" value="0.60" disabled aria-label="Motor ${axis} torque voltage number">
+          <input id="m${axis}Slider" type="range" min="0" max="12" step="0.05" value="0.6" disabled aria-label="${PLACE[axis]} torque voltage">
+          <input id="m${axis}Number" type="number" min="0" max="12" step="0.05" value="0.60" disabled aria-label="${PLACE[axis]} torque voltage number">
         </div>
         <div class="scale"><span>0 V</span><span>6 V</span><span>12 V</span></div>
+        <button id="m${axis}Nudge" class="secondary nudge" type="button" disabled>Move 20°</button>
         <div class="metrics">
           <div class="metric"><span class="label">Driver</span><b id="m${axis}Driver">Coast</b></div>
           <div class="metric"><span class="label">Q voltage</span><b id="m${axis}Uq">—</b></div>
@@ -192,13 +197,14 @@
     sides.appendChild(block);
   }
   $('legend').innerHTML = [1, 2, 3, 4].map(axis =>
-    `<span><i class="swatch" style="background:${COLORS[axis]}"></i>Motor ${axis}</span>`).join('') +
+    `<span><i class="swatch" style="background:${COLORS[axis]}"></i>${PLACE[axis]}</span>`).join('') +
     '<span>Last 20 s</span>';
 
   function sideFor(axis) { return axis <= 2 ? 'L' : 'R'; }
-  function partner(axis) { return axis <= 2 ? 2 : 4; }
-  function primary(side) { return side === 'L' ? 1 : 3; }
-  function allowed(axis) { return sideCount[sideFor(axis)] === 2 || axis === primary(sideFor(axis)); }
+  function allowed(axis) {
+    const mode = sideMode[sideFor(axis)];
+    return mode === 'both' || mode === axis;
+  }
   function clampVolts(value) {
     const number = Number(value);
     if (!Number.isFinite(number)) return 0;
@@ -230,12 +236,13 @@
     power.disabled = !usable;
     slider(axis).disabled = !usable;
     numberBox(axis).disabled = !usable;
-    $(`m${axis}Pos`).disabled = !usable;
-    $(`m${axis}Neg`).disabled = !usable;
+    $(`m${axis}Pos`).disabled = !connected;
+    $(`m${axis}Neg`).disabled = !connected;
+    $(`m${axis}Nudge`).disabled = !connected;
   }
   function paintSide(side) {
     document.querySelectorAll(`[data-side="${side}"]`).forEach(button => {
-      button.classList.toggle('selected', Number(button.dataset.count) === sideCount[side]);
+      button.classList.toggle('selected', button.dataset.pick === String(sideMode[side]));
     });
     for (const axis of (side === 'L' ? [1, 2] : [3, 4])) paint(axis);
   }
@@ -372,7 +379,7 @@
     const supply = line.match(/Supply ([\d.]+) V;.*torque-mode cap ([\d.]+) V; pole pairs (\d+)/);
     if (supply) $('statusLine').textContent = `Supply ${Number(supply[1]).toFixed(1)} V, torque cap ${Number(supply[2]).toFixed(1)} V, ${supply[3]} pole pairs.`;
     if (line.startsWith('ERROR:') || line.startsWith('Invalid') || line.includes('failed') || line.includes('not ready') || line.includes('stays in coast')) {
-      $('statusLine').textContent = line;
+      $('statusLine').textContent = line.replace(/Motor ([1-4])/g, (_, axis) => PLACE[axis]);
     }
     if (line.startsWith('All motors stopped')) {
       torqueLive = false;
@@ -418,14 +425,21 @@
     sendTimers[axis] = setTimeout(() => applyAxes([axis]), 40);
   }
   function setSign(axis, sign) {
-    if (!allowed(axis)) return;
     motor[axis].sign = sign;
-    if (motor[axis].on) motor[axis].command = commandVolts(axis);
+    if (motor[axis].on && allowed(axis)) motor[axis].command = commandVolts(axis);
     paint(axis);
-    if (motor[axis].on) {
-      $('statusLine').textContent = `Motor ${axis} set to ${commandVolts(axis).toFixed(2)} V.`;
+    if (motor[axis].on && allowed(axis)) {
+      $('statusLine').textContent = `${PLACE[axis]} set to ${commandVolts(axis).toFixed(2)} V.`;
       applyAxes([axis]);
     }
+  }
+  function nudge(axis) {
+    const sign = motor[axis].sign > 0 ? '+' : '-';
+    motor[axis].on = false;
+    motor[axis].command = 0;
+    paint(axis);
+    $('statusLine').textContent = `${PLACE[axis]} is moving about 20°, then its driver coasts.`;
+    send(`N${axis}${sign}\n`);
   }
   function setPower(axis, on) {
     if (!allowed(axis)) return;
@@ -433,25 +447,30 @@
     motor[axis].command = on ? commandVolts(axis) : 0;
     paint(axis);
     $('statusLine').textContent = on
-      ? `Turning motor ${axis} on at ${commandVolts(axis).toFixed(2)} V.`
-      : `Motor ${axis} set to coast.`;
+      ? `Turning ${PLACE[axis].toLowerCase()} on at ${commandVolts(axis).toFixed(2)} V.`
+      : `${PLACE[axis]} set to coast.`;
     if (on) applyAxes([axis], true);
     else send(`M${axis}X\n`);
   }
-  function setCount(side, count) {
-    sideCount[side] = count;
-    const extra = partner(primary(side));
-    if (count === 1) {
+  function setPick(side, pick) {
+    sideMode[side] = pick;
+    const axes = side === 'L' ? [1, 2] : [3, 4];
+    if (pick !== 'both') {
+      const extra = axes.find(axis => axis !== pick);
       motor[extra].on = false;
       motor[extra].command = 0;
     }
     paintSide(side);
+    const sideName = side === 'L' ? 'Left' : 'Right';
+    $('statusLine').textContent = pick === 'both'
+      ? `${sideName} pair is using both motors.`
+      : `${sideName} pair is using ${PLACE[pick].toLowerCase()}. ${PLACE[axes.find(axis => axis !== pick)]} is in coast.`;
     if (!port) return;
-    send(`${side}${count}\n`);
-    if (count === 1) send(`M${extra}X\n`);
-    $('statusLine').textContent = count === 1
-      ? `${side === 'L' ? 'Left' : 'Right'} pair is using motor ${primary(side)}. Motor ${extra} is in coast.`
-      : `${side === 'L' ? 'Left' : 'Right'} pair is using both motors.`;
+    if (pick === 'both') send(`${side}B\n`);
+    else {
+      send(`${side}${pick}\n`);
+      send(`M${axes.find(axis => axis !== pick)}X\n`);
+    }
   }
   function activeAxes() {
     const axes = [];
@@ -476,9 +495,9 @@
       writeChain = Promise.resolve();
       torqueLive = false;
       setConnected(true);
-      send(`L${sideCount.L}\n`);
-      send(`R${sideCount.R}\n`);
-      $('statusLine').textContent = 'Connected. Drivers stay off until you turn a motor on.';
+      send(sideMode.L === 'both' ? 'LB\n' : `L${sideMode.L}\n`);
+      send(sideMode.R === 'both' ? 'RB\n' : `R${sideMode.R}\n`);
+      $('statusLine').textContent = 'Connected. Drivers stay off until you turn a corner on.';
       readLoop();
     } catch (error) {
       port = null;
@@ -548,7 +567,7 @@
       motor[axis].command = commandVolts(axis);
       paint(axis);
     }
-    for (const axis of [2, 4]) {
+    for (let axis = 1; axis <= 4; axis += 1) {
       if (!allowed(axis)) {
         motor[axis].on = false;
         motor[axis].command = 0;
@@ -559,11 +578,13 @@
     applyAxes(axes, true);
   });
   document.querySelectorAll('[data-side]').forEach(button => {
-    button.addEventListener('click', () => setCount(button.dataset.side, Number(button.dataset.count)));
+    const pick = button.dataset.pick === 'both' ? 'both' : Number(button.dataset.pick);
+    button.addEventListener('click', () => setPick(button.dataset.side, pick));
   });
   for (let axis = 1; axis <= 4; axis += 1) {
     $(`m${axis}Pos`).addEventListener('click', () => setSign(axis, 1));
     $(`m${axis}Neg`).addEventListener('click', () => setSign(axis, -1));
+    $(`m${axis}Nudge`).addEventListener('click', () => nudge(axis));
     $(`m${axis}Power`).addEventListener('click', () => setPower(axis, !motor[axis].on));
     slider(axis).addEventListener('input', () => {
       if (syncing) return;

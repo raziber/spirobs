@@ -16,6 +16,9 @@ constexpr int MOTOR_POLE_PAIRS = 7;
 constexpr float SUPPLY_VOLTAGE_V = 12.0f;
 constexpr float TORQUE_LIMIT_V = 12.0f;
 constexpr float ALIGN_VOLTAGE_V = 1.0f;
+constexpr float NUDGE_DEGREES = 20.0f;
+constexpr float NUDGE_RAD_S = 0.7f;
+constexpr float NUDGE_VOLTAGE_V = 1.5f;
 constexpr int AXIS_COUNT = 4;
 
 struct AxisPins {
@@ -26,11 +29,13 @@ struct AxisPins {
   uint8_t channel;
 };
 
+// Mux channels were measured by driving each Mini in open loop.
+// Drivers 1 and 2 move encoders 3 and 4. Drivers 3 and 4 move encoders 1 and 2.
 constexpr AxisPins AXIS_PINS[AXIS_COUNT] = {
-    {26, 25, 33, 32, 0},
-    {13, 14, 27, 2, 1},
-    {5, 18, 19, 23, 2},
-    {15, 4, 16, 17, 3},
+    {26, 25, 33, 32, 2},
+    {13, 14, 27, 2, 3},
+    {5, 18, 19, 23, 0},
+    {15, 4, 16, 17, 1},
 };
 
 bool selectChannel(uint8_t channel) {
@@ -75,10 +80,10 @@ MagneticSensorI2C raw0(AS5600_I2C);
 MagneticSensorI2C raw1(AS5600_I2C);
 MagneticSensorI2C raw2(AS5600_I2C);
 MagneticSensorI2C raw3(AS5600_I2C);
-MuxSensor sensor0(0, raw0);
-MuxSensor sensor1(1, raw1);
-MuxSensor sensor2(2, raw2);
-MuxSensor sensor3(3, raw3);
+MuxSensor sensor0(2, raw0);
+MuxSensor sensor1(3, raw1);
+MuxSensor sensor2(0, raw2);
+MuxSensor sensor3(1, raw3);
 
 BLDCDriver3PWM driver0(AXIS_PINS[0].in1, AXIS_PINS[0].in2, AXIS_PINS[0].in3, AXIS_PINS[0].enable);
 BLDCDriver3PWM driver1(AXIS_PINS[1].in1, AXIS_PINS[1].in2, AXIS_PINS[1].in3, AXIS_PINS[1].enable);
@@ -109,6 +114,7 @@ Axis axes[AXIS_COUNT] = {
 };
 
 int motorsOnSide[2] = {1, 1};
+int singleAxis[2] = {0, 2};
 bool torqueMode = false;
 char serialLine[48];
 size_t serialLineLength = 0;
@@ -122,7 +128,7 @@ int partnerOf(int axis) { return axis < 2 ? 1 : 3; }
 bool sideAllows(int axis) {
   const int side = sideOf(axis);
   if (motorsOnSide[side] == 2) return true;
-  return axis == (side == 0 ? 0 : 2);
+  return axis == singleAxis[side];
 }
 
 void holdEnableLow(int axis) {
@@ -204,16 +210,25 @@ bool setTorque(int axis, float requested) {
   return true;
 }
 
-void setSideCount(int side, int count) {
+void setSide(int side, int count, int single) {
+  if (count == 1) {
+    if (sideOf(single) != side) {
+      Serial.println("That motor is on the other side.");
+      return;
+    }
+    singleAxis[side] = single;
+    const int coasted = side == 0 ? 1 - single : 5 - single;
+    coastAxis(coasted, false);
+  }
   motorsOnSide[side] = count;
-  const int partner = side == 0 ? 1 : 3;
-  if (count == 1) coastAxis(partner, false);
-  Serial.printf("%s pair: %d motor%s. %s %s.\n",
-                side == 0 ? "Left" : "Right",
-                count,
-                count == 1 ? "" : "s",
-                axes[partner].name,
-                count == 1 ? "coasting" : "available");
+  if (count == 1) {
+    Serial.printf("%s pair: %s only. %s coasting.\n",
+                  side == 0 ? "Left" : "Right",
+                  axes[singleAxis[side]].name,
+                  axes[side == 0 ? 1 - singleAxis[side] : 5 - singleAxis[side]].name);
+  } else {
+    Serial.printf("%s pair: both motors available.\n", side == 0 ? "Left" : "Right");
+  }
 }
 
 void stopAll() {
@@ -222,21 +237,58 @@ void stopAll() {
   Serial.println("All motors stopped; drivers disabled.");
 }
 
+void nudgeAxis(int axis, float direction) {
+  Axis& item = axes[axis];
+  if (!item.driverReady) {
+    Serial.printf("ERROR: %s driver is not ready.\n", item.name);
+    return;
+  }
+
+  item.running = false;
+  item.torque = 0.0f;
+  item.motor->linkDriver(item.driver);
+  item.motor->controller = MotionControlType::velocity_openloop;
+  item.motor->voltage_limit = NUDGE_VOLTAGE_V;
+  item.motor->velocity_limit = 20.0f;
+  if (!item.focReady) item.motor->init();
+  item.motor->enable();
+
+  const float degrees = direction * NUDGE_DEGREES;
+  Serial.printf("%s moving %+.0f deg.\n", item.name, degrees);
+  const uint32_t durationMs = static_cast<uint32_t>(fabsf(NUDGE_DEGREES * PI / 180.0f / NUDGE_RAD_S) * 1000.0f);
+  const uint32_t started = millis();
+  while (millis() - started < durationMs) {
+    item.motor->loopFOC();
+    item.motor->move(direction * NUDGE_RAD_S);
+  }
+
+  item.motor->disable();
+  item.motor->controller = MotionControlType::torque;
+  item.motor->torque_controller = TorqueControlType::voltage;
+  item.motor->voltage_limit = TORQUE_LIMIT_V;
+  Serial.printf("%s nudged, now coasting.\n", item.name);
+}
+
 void printHelp() {
-  Serial.println("Commands: L1/L2 and R1/R2 choose 1 or 2 motors on that side.");
+  Serial.println("Commands: L1/L2 pick one left motor. R3/R4 pick one right motor.");
+  Serial.println("          LB and RB use both motors on that side.");
   Serial.println("          The other motor on a 1-motor side is forced into coast.");
   Serial.println("          M1=<volts> .. M4=<volts>, signed, -12 to +12.");
   Serial.println("          M1X .. M4X coast one driver. x coasts all.");
+  Serial.println("          N1+ .. N4+ or N1- .. N4- move that driver about 20 deg, then coast.");
 }
 
 void processSerialLine(const char* line) {
-  if (strcmp(line, "L1") == 0 || strcmp(line, "L2") == 0) {
-    setSideCount(0, line[1] - '0');
-    return;
-  }
-  if (strcmp(line, "R1") == 0 || strcmp(line, "R2") == 0) {
-    setSideCount(1, line[1] - '0');
-    return;
+  if ((line[0] == 'L' || line[0] == 'R') && line[2] == '\0') {
+    const int side = line[0] == 'L' ? 0 : 1;
+    if (line[1] == 'B' || line[1] == 'b') {
+      setSide(side, 2, singleAxis[side]);
+      return;
+    }
+    if (line[1] >= '1' && line[1] <= '4') {
+      setSide(side, 1, line[1] - '1');
+      return;
+    }
   }
   if (strcmp(line, "x") == 0 || strcmp(line, "X") == 0) {
     stopAll();
@@ -254,6 +306,11 @@ void processSerialLine(const char* line) {
 
   if (line[0] == 'M' && line[1] >= '1' && line[1] <= '4' && line[2] == 'X' && line[3] == '\0') {
     coastAxis(line[1] - '1', true);
+    return;
+  }
+  if (line[0] == 'N' && line[1] >= '1' && line[1] <= '4' &&
+      (line[2] == '+' || line[2] == '-') && line[3] == '\0') {
+    nudgeAxis(line[1] - '1', line[2] == '+' ? 1.0f : -1.0f);
     return;
   }
   if (line[0] == 'M' && line[1] >= '1' && line[1] <= '4' && line[2] == '=') {
